@@ -6,7 +6,7 @@ import { openSync, readSync, closeSync, statSync, rmSync, O_RDONLY } from "@zos/
 import { setPageBrightTime, pauseDropWristScreenOff } from "@zos/display";
 import { scrollTo, getScrollTop } from "@zos/page";
 import { replace } from "@zos/router";
-import { onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT } from "@zos/interaction";
+import { onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT, onKey, offKey, KEY_SELECT, KEY_UP, KEY_DOWN, KEY_SHORTCUT, KEY_EVENT_CLICK } from "@zos/interaction";
 import { setTimeout, clearTimeout } from "@zos/timer";
 import { LocalStorage } from "@zos/storage";
 import {
@@ -20,6 +20,7 @@ import { getText as t } from "@zos/i18n";
 import { BasePage } from "@zeppos/zml/base-page";
 import { TITLE } from "../app-side/config";
 import { toBase64 } from "../utils/base64";
+import { silkHeader } from "../utils/silk";
 
 const { width: W, height: H } = getDeviceInfo();
 const HEADER_H = px(92); // header with the topic name, kept at the top while the page scrolls
@@ -39,8 +40,16 @@ const AUTO_START = true;
 const FRAME_MS = 20;
 const SILENCE_MS = 1500;
 const NO_VOICE_MS = 8000;
-const MAX_REC_MS = 60000;
+const MAX_REC_MS = 45000;
 const MIN_VOICED_FRAMES = 8;
+// Noise handling: a frame is "voice" only if the encoder flags it AND its gain is within VOICE_DELTA steps
+// (~17 dB) of the loudest recent frame. Background audio quieter than your voice then counts as silence.
+const VOICE_DELTA = 12;
+const PEAK_DECAY = 0.03; // gain steps per frame (1.5 per second)
+const START_FRAMES = 12; // voice frames within START_WINDOW to consider that you started speaking
+const START_WINDOW = 25;
+const SILENCE_FRAMES = SILENCE_MS / 20;
+const SILENCE_MAX_VOICED = 3; // a few stray voice frames in the window still count as silence
 const POLL_MS = 250;
 const STATUS_POLL_MS = 1500;
 const STATUS_TIMEOUT_MS = 240000;
@@ -220,6 +229,17 @@ Page(
 
       try {
         onGesture({ callback: (ev) => this.onSwipe(ev) });
+      } catch (e) {}
+      // physical button: stop and send while listening (useful with background noise), start when idle
+      try {
+        onKey({
+          callback: (key, ev) => {
+            if (ev !== KEY_EVENT_CLICK || (key !== KEY_SELECT && key !== KEY_UP && key !== KEY_DOWN && key !== KEY_SHORTCUT)) return false;
+            if (mode === "recording") { this.stopRec("manual"); return true; }
+            if (mode === "idle") { this.safeStart(); return true; }
+            return false;
+          },
+        });
       } catch (e) {}
 
       // auto-listen on a fresh launch (or from the shortcut card), not when coming back from the topic list
@@ -675,7 +695,7 @@ Page(
       if (!recorder) throw new Error(t("recorderUnavailable"));
       recorder.setFormat(codec.OPUS, { target_file: `data://${FILE}` });
       recorder.start();
-      vad = { pos: 0, rest: null, frames: 0, voiced: 0, lastVoice: 0, ok: true };
+      vad = { pos: 0, rest: null, frames: 0, voiced: 0, lastVoice: 0, ok: true, peak: 0, started: false, hist: [], gainOk: true };
       this.setMode("recording");
       this.setStatus(t("listening"), REC_RED);
       this.scrollToControls();
@@ -716,14 +736,38 @@ Page(
         if (i + 8 + len > b.length) break;
         const toc = b[i + 8];
         const silk = (toc >> 3) < 12;
-        const voiced = !silk || len < 2 || (b[i + 9] & 0x80) !== 0;
+        let voiced;
+        if (!silk || len < 2) {
+          voiced = true;
+        } else if (vad.gainOk) {
+          let h = null;
+          try { h = silkHeader(b, i + 9, i + 8 + len); } catch (e) { vad.gainOk = false; }
+          if (h) {
+            const g = h.gain < 0 ? vad.peak : h.gain;
+            vad.peak = Math.max(g, vad.peak - PEAK_DECAY);
+            voiced = h.vad === 1 && g >= vad.peak - VOICE_DELTA;
+          } else {
+            voiced = (b[i + 9] & 0x80) !== 0;
+          }
+        } else {
+          voiced = (b[i + 9] & 0x80) !== 0;
+        }
         vad.frames++;
         if (voiced) { vad.voiced++; vad.lastVoice = vad.frames; }
+        vad.hist.push(voiced ? 1 : 0);
+        if (vad.hist.length > SILENCE_FRAMES) vad.hist.shift();
+        if (!vad.started) {
+          let n2 = 0;
+          for (let k = Math.max(0, vad.hist.length - START_WINDOW); k < vad.hist.length; k++) n2 += vad.hist[k];
+          if (n2 >= START_FRAMES || vad.voiced >= START_FRAMES * 3) vad.started = true;
+        }
         i += 8 + len;
       }
       vad.rest = b.slice(i);
-      if (vad.voiced >= MIN_VOICED_FRAMES) {
-        if ((vad.frames - vad.lastVoice) * FRAME_MS >= SILENCE_MS) this.stopRec("silence");
+      if (vad.started) {
+        let inWin = 0;
+        for (const x of vad.hist) inWin += x;
+        if (vad.hist.length >= SILENCE_FRAMES && inWin <= SILENCE_MAX_VOICED) this.stopRec("silence");
       } else if (vad.frames * FRAME_MS >= NO_VOICE_MS) {
         this.stopRec("novoice");
       }
@@ -874,6 +918,7 @@ Page(
 
     onDestroy() {
       try { offGesture(); } catch (e) {}
+      try { offKey(); } catch (e) {}
       if (headerTimer) { clearTimeout(headerTimer); headerTimer = null; }
       this.cleanupRec();
       if (statusTimer) clearTimeout(statusTimer);

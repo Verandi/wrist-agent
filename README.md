@@ -20,7 +20,7 @@ You speak into the watch. The audio is transcribed on your own server, sent to a
 
 ## Features
 
-- Push-to-talk, or hands-free: recording starts when the app opens and stops after 1.5 s of silence.
+- Push-to-talk, or hands-free: recording starts when the app opens and stops after 1.5 s of silence, even with music or a TV in the background.
 - Local speech-to-text with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). No audio leaves your server.
 - Messages are sent from your own account, so the bot sees you exactly as in the Telegram app.
 - Supports streaming bots: the bridge waits until the bot stops typing or editing before it returns the reply.
@@ -141,7 +141,7 @@ Preview installs stay on the watch, and each QR code expires after 7 days.
 ## Usage
 
 - Open **Wrist Agent**. Recording starts automatically ("Listening…").
-- Speak. After 1.5 s of silence the message is sent. You can also tap **Send**, or **Cancel** to discard.
+- Speak. After 1.5 s of silence the message is sent. You can also tap **Send** or press the side button, or tap **Cancel** to discard. Recording stops after 45 s at most.
 - If you say nothing for 8 s, recording stops without sending.
 - While waiting, the status shows *Transcribing… → Sent → Typing…*, and the big button becomes **Cancel**.
 - When the reply arrives the watch vibrates and scrolls to it. Scroll down to reach the button and the quick replies.
@@ -176,7 +176,7 @@ Watch app: `app-side/config.js` sets the URL, the token and the title. To change
 ## How it works
 
 - **Recording.** The Zepp OS recorder writes Opus in a raw container: for each 20 ms frame, a 4-byte big-endian length, 4 flag bytes, then the Opus packet. The bridge rewraps it as standard Ogg/Opus (`bridge/zepp_opus.py`) and decodes it with ffmpeg.
-- **Silence detection on the watch.** The recorder encodes in SILK mode, and the first bit of each SILK frame is the encoder's voice-activity flag. While recording, the app reads the file as it grows and checks that bit, so it needs no audio decoding on the watch.
+- **Silence detection on the watch.** The recorder encodes in SILK mode. While recording, the app reads the file as it grows and decodes only the first symbols of each frame with a tiny range decoder (`watch-app/utils/silk.js`): the encoder's voice-activity flag and the frame gain. The encoder flags background music or TV as voice too, so a frame counts as speech only if it is also within ~17 dB of the loudest recent frame. Your voice close to the watch is louder than the room, and the background then reads as silence. No audio is decoded on the watch.
 - **Transport.** The watch sends the audio over BLE (base64) to the Zepp app's side service. The side service talks HTTPS to the bridge and polls it for progress.
 - **Attachments.** Photos and voice/audio messages from the bot are downloaded by the bridge, resized/converted (PNG, MP3) and listed in `media`. The side service downloads each one, converts images to the watch's native format (`image.convert`) and pushes them with `TransferFile`. The watch shows images inline and a Play button for audio (Zepp OS player).
 - **Waiting for the bot.** Telethon listens for new messages, edits and typing events from the bot. The reply is complete after `REPLY_IDLE_S` seconds of quiet.
