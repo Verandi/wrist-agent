@@ -24,6 +24,8 @@ You speak into the watch. The audio is transcribed on your own server, sent to a
 - Cancel at any point. Quick replies (Yes / No / Go on). Haptic feedback.
 - Chat history is kept on the watch (last 20 exchanges).
 - Markdown is stripped from replies so they read cleanly on a small screen.
+- Images and voice/audio replies from the bot are shown and playable on the watch (images resized and converted, audio as MP3).
+- Optional emoji handling for watch fonts without emoji (`EMOJI_MODE`).
 - English and Italian UI, following the watch language.
 
 ## Supported devices
@@ -152,6 +154,9 @@ Bridge (`bridge/secrets/bridge.env`):
 | `REPLY_FIRST_S` / `REPLY_MAX_S` | `120` / `180` | Give up if nothing arrives / hard limit |
 | `LAST_MESSAGE_ONLY` | `1` | Return only the bot's last message (skips tool-progress messages) |
 | `KEEP_RECORDINGS` | `0` | Keep converted audio in `bridge/recordings/` for debugging |
+| `EMOJI_MODE` | `keep` | `keep`, `text` (common emoji become `:)`, `<3`, `(+1)`…) or `strip` |
+| `IMAGE_MAX_W` / `IMAGE_MAX_H` | `360` / `420` | Max size of images sent to the watch |
+| `AUDIO_MAX_S` | `120` | Audio replies are cut to this length |
 
 Watch app: `app-side/config.js` sets the URL, the token and the title. To change timings such as silence length or auto-start, edit the constants at the top of `watch-app/page/index.js` (`SILENCE_MS`, `NO_VOICE_MS`, `AUTO_START`, …).
 
@@ -160,6 +165,7 @@ Watch app: `app-side/config.js` sets the URL, the token and the title. To change
 - **Recording.** The Zepp OS recorder writes Opus in a raw container: for each 20 ms frame, a 4-byte big-endian length, 4 flag bytes, then the Opus packet. The bridge rewraps it as standard Ogg/Opus (`bridge/zepp_opus.py`) and decodes it with ffmpeg.
 - **Silence detection on the watch.** The recorder encodes in SILK mode, and the first bit of each SILK frame is the encoder's voice-activity flag. While recording, the app reads the file as it grows and checks that bit, so it needs no audio decoding on the watch.
 - **Transport.** The watch sends the audio over BLE (base64) to the Zepp app's side service. The side service talks HTTPS to the bridge and polls it for progress.
+- **Attachments.** Photos and voice/audio messages from the bot are downloaded by the bridge, resized/converted (PNG, MP3) and listed in `media`. The side service downloads each one, converts images to the watch's native format (`image.convert`) and pushes them with `TransferFile`. The watch shows images inline and a Play button for audio (Zepp OS player).
 - **Waiting for the bot.** Telethon listens for new messages, edits and typing events from the bot. The reply is complete after `REPLY_IDLE_S` seconds of quiet.
 
 ### Bridge API
@@ -167,7 +173,8 @@ Watch app: `app-side/config.js` sets the URL, the token and the title. To change
 | Method | Path | Body / response |
 | --- | --- | --- |
 | `POST` | `/ask` | `{"audio_b64": "...", "fmt": "opus"}` or `{"text": "..."}` → `{"job": "id"}` |
-| `GET` | `/result/{id}` | `{"status": "pending\|done\|error\|cancelled", "stage": "queued\|stt\|sent\|writing", "transcript", "reply", "error"}` |
+| `GET` | `/result/{id}` | `{"status": "pending\|done\|error\|cancelled", "stage": "queued\|stt\|sent\|writing", "transcript", "reply", "media": [{"id", "kind": "image\|audio", "w", "h", "dur"}], "error"}` |
+| `GET` | `/media/{id}` | The attachment (PNG or MP3), kept for 1 hour |
 | `POST` | `/cancel/{id}` | `{"ok": true}` |
 | `GET` | `/health` | `{"ok": true, "telegram": true}` |
 

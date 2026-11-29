@@ -1,6 +1,7 @@
 # secrets and local data
 bridge/secrets/
 bridge/recordings/
+bridge/media/
 bridge/.venv/
 __pycache__/
 *.session

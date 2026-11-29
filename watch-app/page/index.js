@@ -66,6 +66,21 @@ let maxTimer = null;
 let statusTimer = null;
 let vad = null;
 let reqSeq = 0;
+let player = null;
+let playingSlot = null;
+const AUDIO_BTN_W = px(220);
+const AUDIO_BTN_H = px(64);
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function dataPath(p) {
+  if (!p) return p;
+  if (p.indexOf("data://") === 0 || p.indexOf("/") === 0) return p;
+  return "data://download/" + p;
+}
 
 const errText = (e) => (e && e.message ? e.message : String(e));
 
@@ -135,7 +150,8 @@ Page(
       });
       this.spacer = hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: 1, h: 1, color: 0x000000 });
 
-      for (const h of this.history) this.renderExchange(h.q, h.a);
+      this.pendingMedia = {};
+      for (const h of this.history) this.renderExchange(h);
       this.setMode("idle");
       this.placeControls();
       this.scrollToControls();
@@ -154,10 +170,17 @@ Page(
       } catch (e) { return []; }
     },
     saveHistory() {
+      while (this.history.length > HISTORY_MAX) {
+        const old = this.history.shift();
+        for (const m of old.media || []) { if (m.path) { try { rmSync({ path: m.path }); } catch (e) {} } }
+      }
       try { storage && storage.setItem(HISTORY_KEY, JSON.stringify(this.history.slice(-HISTORY_MAX))); } catch (e) {}
     },
     clearChat() {
       if (mode !== "idle") return;
+      this.stopAudio();
+      for (const h of this.history) for (const m of h.media || []) { if (m.path) { try { rmSync({ path: m.path }); } catch (e) {} } }
+      this.pendingMedia = {};
       for (const w of this.bubbles) { try { hmUI.deleteWidget(w); } catch (e) {} }
       this.bubbles = [];
       this.history = [];
@@ -187,9 +210,135 @@ Page(
     addReply(text) {
       return this.addBubble(text, BODY_SIZE, 0xffffff, hmUI.align.LEFT);
     },
-    renderExchange(q, a) {
-      this.addYou(q);
-      this.addReply(a);
+    renderExchange(h) {
+      this.addYou(h.q);
+      this.addReply(h.a);
+      for (const m of h.media || []) {
+        if (m.path && !statSync({ path: m.path })) m.path = null; // file gone
+        if (m.path) this.addMediaSlot(m);
+      }
+    },
+
+    // ---------- media (images and audio in replies) ----------
+    addMediaSlot(item) {
+      const y = this.cursor;
+      const slot = { item, y };
+      if (item.kind === "image") {
+        const w = Math.min(item.w || TEXT_W, TEXT_W);
+        const h = Math.round((item.h || w) * (w / (item.w || w)));
+        slot.w = w;
+        slot.h = h;
+        slot.ph = hmUI.createWidget(hmUI.widget.TEXT, {
+          x: MARGIN, y, w: TEXT_W, h,
+          text: item.path ? "" : t("imageLoading"), text_size: px(24), color: GREY,
+          align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
+        });
+        this.bubbles.push(slot.ph);
+        if (item.path) this.showImage(slot);
+        this.cursor = y + h + px(22);
+      } else {
+        slot.btn = hmUI.createWidget(hmUI.widget.BUTTON, {
+          x: MARGIN, y, w: AUDIO_BTN_W, h: AUDIO_BTN_H, radius: AUDIO_BTN_H / 2,
+          normal_color: DARK_BTN, press_color: DARK_PRESS,
+          text: item.path ? this.audioLabel(item) : t("audioLoading"), text_size: px(26), color: 0xffffff,
+          click_func: () => this.toggleAudio(slot),
+        });
+        this.bubbles.push(slot.btn);
+        this.cursor = y + AUDIO_BTN_H + px(22);
+      }
+      return slot;
+    },
+
+    showImage(slot) {
+      const img = hmUI.createWidget(hmUI.widget.IMG, {
+        x: MARGIN + Math.floor((TEXT_W - slot.w) / 2), y: slot.y, w: slot.w, h: slot.h,
+        src: slot.item.path,
+      });
+      this.bubbles.push(img);
+      slot.ph.setProperty(hmUI.prop.MORE, { text: "" });
+    },
+
+    audioLabel(item) {
+      return t("play") + " " + fmtDur(item.dur);
+    },
+
+    toggleAudio(slot) {
+      if (!slot.item.path) return;
+      if (playingSlot === slot) return this.stopAudio();
+      this.stopAudio();
+      try {
+        if (!player) {
+          player = create(id.PLAYER);
+          player.addEventListener(player.event.PREPARE, (ok) => {
+            if (ok) player.start();
+            else this.audioEnded(t("audioPlayError"));
+          });
+          player.addEventListener(player.event.COMPLETE, () => this.audioEnded());
+        }
+        playingSlot = slot;
+        slot.btn.setProperty(hmUI.prop.MORE, { text: t("stop") });
+        player.setSource(player.source.FILE, { file: slot.item.path });
+        player.prepare();
+      } catch (e) {
+        this.audioEnded(t("audioPlayError"));
+      }
+    },
+
+    stopAudio() {
+      if (!playingSlot) return;
+      try { player.stop(); } catch (e) {}
+      this.audioEnded();
+    },
+
+    audioEnded(errMsgText) {
+      const slot = playingSlot;
+      playingSlot = null;
+      if (slot) slot.btn.setProperty(hmUI.prop.MORE, { text: this.audioLabel(slot.item) });
+      if (errMsgText) this.setStatus(errMsgText, REC_RED);
+    },
+
+    // ask the phone to fetch each attachment; files arrive in onReceivedFile
+    requestMedia(entry, slots) {
+      const next = (i) => {
+        if (i >= slots.length) return;
+        const slot = slots[i];
+        slot.entry = entry;
+        this.pendingMedia[slot.item.id] = slot;
+        this.request({ method: "MEDIA", params: { id: slot.item.id, kind: slot.item.kind } }, { timeout: 90000 })
+          .then((r) => {
+            if (!r || !r.ok) this.mediaFailed(slot);
+          })
+          .catch(() => this.mediaFailed(slot))
+          .finally(() => next(i + 1));
+      };
+      next(0);
+    },
+
+    mediaFailed(slot) {
+      delete this.pendingMedia[slot.item.id];
+      const msg = t("mediaFailed");
+      if (slot.ph) slot.ph.setProperty(hmUI.prop.MORE, { text: msg });
+      if (slot.btn) slot.btn.setProperty(hmUI.prop.MORE, { text: msg });
+    },
+
+    onReceivedFile(file) {
+      file.on("change", (ev) => {
+        const state = ev && ev.data && ev.data.readyState;
+        let params = file.params || {};
+        if (typeof params === "string") { try { params = JSON.parse(params); } catch (e) { params = {}; } }
+        const key = params.id || Object.keys(this.pendingMedia).find((k) => (file.fileName || "").indexOf(k) >= 0);
+        const slot = key && this.pendingMedia[key];
+        if (!slot) return;
+        if (state === "transferred") {
+          delete this.pendingMedia[key];
+          slot.item.path = dataPath(file.filePath || file.fileName);
+          if (slot.item.kind === "image") this.showImage(slot);
+          else slot.btn.setProperty(hmUI.prop.MORE, { text: this.audioLabel(slot.item) });
+          this.saveHistory();
+        } else if (state === "error") {
+          this.mediaFailed(slot);
+        }
+      });
     },
 
     placeControls() {
@@ -251,6 +400,7 @@ Page(
 
     // ---------- recording ----------
     startRec() {
+      this.stopAudio();
       this.setStatus(t("micStarting"), ACCENT);
       try { rmSync({ path: FILE }); } catch (e) {}
       if (!recorder) recorder = create(id.RECORDER);
@@ -408,9 +558,13 @@ Page(
             }
             if (r.status === "done") {
               const y = this.addReply(r.reply || "");
+              const media = (r.media || []).map((m) => ({ id: m.id, kind: m.kind, w: m.w, h: m.h, dur: m.dur, path: null }));
+              const slots = media.map((m) => this.addMediaSlot(m));
               this.placeControls();
-              this.history.push({ q: cur.q, a: r.reply || "" });
+              const entry = { q: cur.q, a: r.reply || "", media };
+              this.history.push(entry);
               this.saveHistory();
+              if (slots.length) this.requestMedia(entry, slots);
               this.scrollToY(cur.yTop != null ? cur.yTop : y);
               vibrate(VIBRATOR_SCENE_NOTIFICATION);
               return this.finish(t("tapToSpeak"), false);
@@ -450,6 +604,7 @@ Page(
       if (statusTimer) clearTimeout(statusTimer);
       if (mode === "recording") { try { recorder.stop(); } catch (e) {} }
       try { vibrator && vibrator.stop(); } catch (e) {}
+      try { if (player) { player.stop(); player.release && player.release(); } } catch (e) {}
     },
   })
 );

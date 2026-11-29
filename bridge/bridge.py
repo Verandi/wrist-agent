@@ -4,6 +4,7 @@ The watch app (via the Zepp phone app's side service) calls this HTTP API:
   POST /ask          {"audio_b64": "...", "fmt": "opus"} or {"text": "..."}  -> {"job": id}
   GET  /result/{id}  -> {"status": "pending|done|error|cancelled", "stage", "transcript", "reply", "error"}
   POST /cancel/{id}
+  GET  /media/{file}  images (PNG, resized for the watch) and audio (MP3) attached to replies
   GET  /health
 Every route is also served under /watch (handy behind a path-based reverse proxy).
 Authentication: header X-Token must equal WATCH_TOKEN.
@@ -55,6 +56,13 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 WHISPER_LANG = os.environ.get("WHISPER_LANG", "") or None  # empty = auto-detect
 KEEP_RECORDINGS = os.environ.get("KEEP_RECORDINGS", "0") == "1"
 LAST_MESSAGE_ONLY = os.environ.get("LAST_MESSAGE_ONLY", "1") == "1"
+MEDIA_DIR = Path(os.environ.get("BRIDGE_MEDIA_DIR", BASE / "media"))
+IMAGE_MAX_W = int(os.environ.get("IMAGE_MAX_W", "360"))
+IMAGE_MAX_H = int(os.environ.get("IMAGE_MAX_H", "420"))
+AUDIO_MAX_S = int(os.environ.get("AUDIO_MAX_S", "120"))
+MEDIA_TTL_S = 3600
+# keep = leave emoji as they are; text = replace common ones with ASCII (e.g. :) <3); strip = remove them
+EMOJI_MODE = os.environ.get("EMOJI_MODE", "keep")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bridge")
@@ -101,6 +109,33 @@ def transcribe(path: Path) -> str:
     return " ".join(s.text.strip() for s in segs).strip()
 
 
+EMOJI_TEXT = {
+    "😀": ":D", "😃": ":D", "😄": ":D", "😁": ":D", "😆": "XD", "😂": "XD", "🤣": "XD", "🙂": ":)", "😊": ":)",
+    "☺": ":)", "😉": ";)", "😍": "<3", "🥰": "<3", "😘": ":*", "😛": ":P", "😜": ";P", "😎": "B)", "🤔": "(?)",
+    "😐": ":|", "😕": ":/", "🙁": ":(", "☹": ":(", "😢": ":'(", "😭": ":'(", "😮": ":O", "😱": ":O", "😡": ">:(",
+    "👍": "(+1)", "👎": "(-1)", "👌": "(ok)", "🙏": "(grazie)", "👏": "(applausi)", "💪": "(forza)", "👋": "(ciao)",
+    "❤": "<3", "💔": "</3", "🔥": "(fuoco)", "⭐": "*", "✨": "*", "🎉": "(festa)", "✅": "[ok]", "✔": "[ok]",
+    "❌": "[x]", "⚠": "(!)", "❗": "!", "❓": "?", "➡": "->", "⬅": "<-", "💡": "(idea)",
+}
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2B00-\u2BFF\u2190-\u21FF\u2300-\u23FF]"
+    "[\uFE0F\u200D\U0001F3FB-\U0001F3FF]*"
+)
+
+
+def convert_emoji(t: str) -> str:
+    if EMOJI_MODE == "keep":
+        return t
+
+    def sub(m):
+        base = m.group(0)[0]
+        return EMOJI_TEXT.get(base, "") if EMOJI_MODE == "text" else ""
+
+    t = _EMOJI_RE.sub(sub, t)
+    t = re.sub(r"[\uFE0F\u200D]", "", t)
+    return re.sub(r"[ \t]{2,}", " ", t)
+
+
 def clean_markdown(t: str) -> str:
     """Strip Markdown that would show up as raw symbols on the watch."""
     t = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", t)
@@ -122,14 +157,14 @@ def clean_markdown(t: str) -> str:
 async def ask_bot(text: str, job: dict) -> str:
     bot = await client.get_input_entity(BOT)
     bot_id = await client.get_peer_id(bot)
-    msgs: dict[int, str] = {}
+    msgs: dict[int, object] = {}
     last = time.monotonic()
     state = {"sent_id": None}
 
     async def on_msg(ev):
         nonlocal last
         if state["sent_id"] is not None and ev.message.id > state["sent_id"] and not ev.message.out:
-            msgs[ev.message.id] = ev.message.message or ""
+            msgs[ev.message.id] = ev.message
             last = time.monotonic()
             job["stage"] = "writing"
 
@@ -164,14 +199,88 @@ async def ask_bot(text: str, job: dict) -> str:
     finally:
         for h in handlers:
             client.remove_event_handler(*h)
-    texts = [t for _, t in sorted(msgs.items()) if t.strip()]
     if not msgs:
         raise BridgeError("timeout")
-    if not texts:
+    ordered = [m for _, m in sorted(msgs.items())]
+    media = []
+    for m in ordered:
+        try:
+            item = await save_media(m)
+        except Exception:
+            log.exception("could not convert media of message %s", m.id)
+            item = None
+        if item:
+            media.append(item)
+    texts = [(m.message or "") for m in ordered if (m.message or "").strip() and not m.media]
+    captions = [(m.message or "") for m in ordered if (m.message or "").strip() and m.media]
+    if not texts and not media:
         raise BridgeError("empty_reply")
     # Agents like Hermes post tool-progress messages before the answer: keep only the final one.
-    reply = texts[-1] if LAST_MESSAGE_ONLY else "\n\n".join(texts)
-    return clean_markdown(reply)
+    if texts:
+        reply = texts[-1] if LAST_MESSAGE_ONLY else "\n\n".join(texts)
+    else:
+        reply = "\n\n".join(captions)
+    job["media"] = media
+    return convert_emoji(clean_markdown(reply))
+
+
+async def save_media(m) -> dict | None:
+    """Download a photo or audio from a bot message and convert it for the watch."""
+    kind = None
+    if m.photo or (m.document and (m.file.mime_type or "").startswith("image/")):
+        kind = "image"
+    elif m.voice or m.audio or (m.document and (m.file.mime_type or "").startswith("audio/")):
+        kind = "audio"
+    if not kind:
+        return None
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    mid = uuid.uuid4().hex[:12]
+    raw = await m.download_media(file=bytes)
+    if kind == "image":
+        out = MEDIA_DIR / f"{mid}.png"
+        w, h = await asyncio.to_thread(convert_image, raw, out)
+        return {"id": out.name, "kind": "image", "w": w, "h": h, "size": out.stat().st_size}
+    out = MEDIA_DIR / f"{mid}.mp3"
+    dur = await asyncio.to_thread(convert_audio, raw, out)
+    return {"id": out.name, "kind": "audio", "dur": dur, "size": out.stat().st_size}
+
+
+def convert_image(raw: bytes, out: Path) -> tuple[int, int]:
+    import io
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw))
+    im = im.convert("RGBA") if im.mode in ("RGBA", "LA", "P") else im.convert("RGB")
+    im.thumbnail((IMAGE_MAX_W, IMAGE_MAX_H))
+    im.save(out, "PNG", optimize=True)
+    return im.size
+
+
+def convert_audio(raw: bytes, out: Path) -> float:
+    """Any audio -> mono MP3 (22.05 kHz, 32 kbit/s): small and playable by the Zepp OS player."""
+    src = out.with_suffix(".src")
+    src.write_bytes(raw)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-t", str(AUDIO_MAX_S),
+             "-ac", "1", "-ar", "22050", "-b:a", "32k", "-c:a", "libmp3lame", str(out)],
+            check=True,
+        )
+    finally:
+        src.unlink(missing_ok=True)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    return round(float(probe or 0), 1)
+
+
+def cleanup_media():
+    if not MEDIA_DIR.exists():
+        return
+    cutoff = time.time() - MEDIA_TTL_S
+    for f in MEDIA_DIR.iterdir():
+        if f.stat().st_mtime < cutoff:
+            f.unlink(missing_ok=True)
 
 
 async def run_job(jid: str, payload: dict):
@@ -218,6 +327,7 @@ async def run_job(jid: str, payload: dict):
     cutoff = time.time() - 3600
     for k in [k for k, v in jobs.items() if v["t"] < cutoff]:
         jobs.pop(k, None)
+    cleanup_media()
 
 
 def authorized(req) -> bool:
@@ -258,6 +368,18 @@ async def h_cancel(req):
     return web.json_response({"ok": True})
 
 
+async def h_media(req):
+    if not authorized(req):
+        return deny()
+    name = req.match_info["name"]
+    if not re.fullmatch(r"[0-9a-f]{12}\.(png|mp3)", name):
+        return web.json_response({"error": "not_found"}, status=404)
+    f = MEDIA_DIR / name
+    if not f.exists():
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.FileResponse(f)
+
+
 async def h_health(req):
     return web.json_response({"ok": True, "telegram": bool(client and client.is_connected())})
 
@@ -278,6 +400,7 @@ async def main():
         app.router.add_post(prefix + "/ask", h_ask)
         app.router.add_get(prefix + "/result/{jid}", h_result)
         app.router.add_post(prefix + "/cancel/{jid}", h_cancel)
+        app.router.add_get(prefix + "/media/{name}", h_media)
         app.router.add_get(prefix + "/health", h_health)
     runner = web.AppRunner(app)
     await runner.setup()

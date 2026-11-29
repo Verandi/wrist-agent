@@ -99,3 +99,21 @@ msgstr "Niente da inviare"
 
 msgid "err_network"
 msgstr "Errore di rete"
+
+msgid "imageLoading"
+msgstr "Carico l'immagine…"
+
+msgid "audioLoading"
+msgstr "Carico l'audio…"
+
+msgid "mediaFailed"
+msgstr "Caricamento fallito"
+
+msgid "play"
+msgstr "Ascolta"
+
+msgid "stop"
+msgstr "Stop"
+
+msgid "audioPlayError"
+msgstr "Audio non riproducibile"

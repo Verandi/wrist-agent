@@ -99,3 +99,21 @@ msgstr "Nothing to send"
 
 msgid "err_network"
 msgstr "Network error"
+
+msgid "imageLoading"
+msgstr "Loading image…"
+
+msgid "audioLoading"
+msgstr "Loading audio…"
+
+msgid "mediaFailed"
+msgstr "Couldn't load"
+
+msgid "play"
+msgstr "Play"
+
+msgid "stop"
+msgstr "Stop"
+
+msgid "audioPlayError"
+msgstr "Can't play audio"
