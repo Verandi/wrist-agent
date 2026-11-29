@@ -4,6 +4,11 @@ The watch app (via the Zepp phone app's side service) calls this HTTP API:
   POST /ask          {"audio_b64": "...", "fmt": "opus"} or {"text": "..."}  -> {"job": id}
   GET  /result/{id}  -> {"status": "pending|done|error|cancelled", "stage", "transcript", "reply", "error"}
   POST /cancel/{id}
+  GET  /topics                 forum topics of the bot chat (pinned first, then most recent)
+  GET  /topics/{id}/messages    last messages of a topic
+  POST /topics                  {"title": "..."} create a topic
+  POST /topics/{id}/pin         {"pinned": true|false} pin or unpin a topic
+  POST /ask also accepts "topic": id to write inside that topic
   GET  /media/{file}  images (PNG, resized for the watch) and audio (MP3) attached to replies
   GET  /health
 Every route is also served under /watch (handy behind a path-based reverse proxy).
@@ -25,6 +30,7 @@ from pathlib import Path
 
 from aiohttp import web
 from telethon import TelegramClient, events
+from telethon.tl import functions
 
 import zepp_opus
 
@@ -63,6 +69,12 @@ AUDIO_MAX_S = int(os.environ.get("AUDIO_MAX_S", "120"))
 MEDIA_TTL_S = 3600
 # keep = leave emoji as they are; text = replace common ones with ASCII (e.g. :) <3); strip = remove them
 EMOJI_MODE = os.environ.get("EMOJI_MODE", "keep")
+# Bot messages starting with one of these are status/tool-progress notes, not answers (defaults fit Hermes Agent)
+SKIP_PREFIXES = tuple(
+    p for p in os.environ.get(
+        "SKIP_PREFIXES", "🐍 💾 ⚙ 📚 💻 ♻ ⚠ ⏳ ℹ ✅ ↪ ⚡ 🎙 🔊 🧠 🔎 🔍 👁 🔗 ✍ 📖 🌐 🛠 🧩 📝"
+    ).split() if p
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bridge")
@@ -154,7 +166,17 @@ def clean_markdown(t: str) -> str:
     return t.strip()
 
 
-async def ask_bot(text: str, job: dict) -> str:
+def topic_of(m) -> int | None:
+    """Forum topic id of a message in a bot chat with topics (None = no topic)."""
+    r = getattr(m, "reply_to", None)
+    if not r:
+        return None
+    if getattr(r, "forum_topic", False):
+        return r.reply_to_top_id or r.reply_to_msg_id
+    return r.reply_to_top_id or None
+
+
+async def ask_bot(text: str, job: dict, topic: int | None = None) -> str:
     bot = await client.get_input_entity(BOT)
     bot_id = await client.get_peer_id(bot)
     msgs: dict[int, object] = {}
@@ -163,10 +185,18 @@ async def ask_bot(text: str, job: dict) -> str:
 
     async def on_msg(ev):
         nonlocal last
-        if state["sent_id"] is not None and ev.message.id > state["sent_id"] and not ev.message.out:
-            msgs[ev.message.id] = ev.message
-            last = time.monotonic()
-            job["stage"] = "writing"
+        m = ev.message
+        if state["sent_id"] is None or m.id <= state["sent_id"] or m.out:
+            return
+        t = topic_of(m)
+        want = topic or job.get("topic")
+        if want and t and t != want:
+            return  # reply in another topic: not ours
+        if t and not job.get("topic"):
+            job["topic"] = t
+        msgs[m.id] = m
+        last = time.monotonic()
+        job["stage"] = "writing"
 
     async def on_user(ev):
         nonlocal last
@@ -182,8 +212,9 @@ async def ask_bot(text: str, job: dict) -> str:
     for h in handlers:
         client.add_event_handler(*h)
     try:
-        sent = await client.send_message(bot, text)
+        sent = await client.send_message(bot, text, reply_to=topic) if topic else await client.send_message(bot, text)
         state["sent_id"] = sent.id
+        job["topic"] = topic or topic_of(sent)
         start = last = time.monotonic()
         while True:
             await asyncio.sleep(0.5)
@@ -211,7 +242,8 @@ async def ask_bot(text: str, job: dict) -> str:
             item = None
         if item:
             media.append(item)
-    texts = [(m.message or "") for m in ordered if (m.message or "").strip() and not m.media]
+    all_texts = [(m.message or "") for m in ordered if (m.message or "").strip() and not m.media]
+    texts = [t for t in all_texts if not t.lstrip().startswith(SKIP_PREFIXES)] or all_texts[-1:]
     captions = [(m.message or "") for m in ordered if (m.message or "").strip() and m.media]
     if not texts and not media:
         raise BridgeError("empty_reply")
@@ -310,7 +342,8 @@ async def run_job(jid: str, payload: dict):
             if job.get("cancel"):
                 raise asyncio.CancelledError()
             job["stage"] = "sent"
-            job["reply"] = await ask_bot(text, job)
+            topic = payload.get("topic")
+            job["reply"] = await ask_bot(text, job, int(topic) if topic else None)
             job["status"] = "done"
     except asyncio.CancelledError:
         job.update(status="cancelled")
@@ -328,6 +361,7 @@ async def run_job(jid: str, payload: dict):
     for k in [k for k, v in jobs.items() if v["t"] < cutoff]:
         jobs.pop(k, None)
     cleanup_media()
+    _topics_cache["t"] = 0.0
 
 
 def authorized(req) -> bool:
@@ -368,6 +402,101 @@ async def h_cancel(req):
     return web.json_response({"ok": True})
 
 
+_topics_cache = {"t": 0.0, "data": []}
+
+
+async def list_topics(limit: int = 100) -> list[dict]:
+    if time.time() - _topics_cache["t"] < 20:
+        return _topics_cache["data"][:limit]
+    bot = await client.get_input_entity(BOT)
+    r = await client(functions.messages.GetForumTopicsRequest(
+        peer=bot, offset_date=None, offset_id=0, offset_topic=0, limit=100))
+    out = []
+    for t in r.topics:
+        if not getattr(t, "title", None):
+            continue  # deleted topic
+        out.append({
+            "id": t.id, "title": convert_emoji(t.title), "pinned": bool(getattr(t, "pinned", False)),
+            "last": getattr(t, "top_message", 0) or 0,  # id of the latest message = recency
+        })
+    out.sort(key=lambda x: (not x["pinned"], -x["last"]))
+    _topics_cache.update(t=time.time(), data=out)
+    return out[:limit]
+
+
+async def h_topics(req):
+    if not authorized(req):
+        return deny()
+    try:
+        limit = max(1, min(100, int(req.query.get("limit", "40"))))
+        return web.json_response({"topics": await list_topics(limit)})
+    except Exception:
+        log.exception("topics failed")
+        return web.json_response({"status": "error", "error": "internal"}, status=500)
+
+
+async def h_topic_messages(req):
+    if not authorized(req):
+        return deny()
+    try:
+        tid = int(req.match_info["tid"])
+        limit = max(1, min(30, int(req.query.get("limit", "8"))))
+        bot = await client.get_input_entity(BOT)
+        items = []
+        async for m in client.iter_messages(bot, limit=limit, reply_to=tid):
+            text = convert_emoji(clean_markdown(m.message or ""))
+            kind = "image" if m.photo else ("audio" if (m.voice or m.audio) else None)
+            if not text and not kind:
+                continue
+            items.append({"id": m.id, "out": bool(m.out), "text": text, "media": kind,
+                          "date": int(m.date.timestamp())})
+        items.reverse()
+        return web.json_response({"messages": items})
+    except Exception:
+        log.exception("topic messages failed")
+        return web.json_response({"status": "error", "error": "internal"}, status=500)
+
+
+async def h_topic_pin(req):
+    if not authorized(req):
+        return deny()
+    try:
+        tid = int(req.match_info["tid"])
+        body = await req.json() if req.can_read_body else {}
+        pinned = bool(body.get("pinned", True))
+        bot = await client.get_input_entity(BOT)
+        await client(functions.messages.UpdatePinnedForumTopicRequest(peer=bot, topic_id=tid, pinned=pinned))
+        _topics_cache["t"] = 0.0
+        return web.json_response({"ok": True, "id": tid, "pinned": pinned})
+    except Exception:
+        log.exception("topic pin failed")
+        return web.json_response({"status": "error", "error": "internal"}, status=500)
+
+
+async def h_topic_create(req):
+    if not authorized(req):
+        return deny()
+    try:
+        body = await req.json()
+        title = (body.get("title") or "").strip()[:128]
+        if not title:
+            return web.json_response({"status": "error", "error": "missing_input"}, status=400)
+        bot = await client.get_input_entity(BOT)
+        r = await client(functions.messages.CreateForumTopicRequest(
+            peer=bot, title=title, random_id=int.from_bytes(os.urandom(8), "big", signed=True)))
+        tid = None
+        for u in getattr(r, "updates", []):
+            msg = getattr(u, "message", None)
+            if msg is not None and getattr(msg, "id", None):
+                tid = msg.id
+                break
+        _topics_cache["t"] = 0.0
+        return web.json_response({"ok": True, "id": tid, "title": title})
+    except Exception:
+        log.exception("topic create failed")
+        return web.json_response({"status": "error", "error": "internal"}, status=500)
+
+
 async def h_media(req):
     if not authorized(req):
         return deny()
@@ -401,6 +530,10 @@ async def main():
         app.router.add_get(prefix + "/result/{jid}", h_result)
         app.router.add_post(prefix + "/cancel/{jid}", h_cancel)
         app.router.add_get(prefix + "/media/{name}", h_media)
+        app.router.add_get(prefix + "/topics", h_topics)
+        app.router.add_get(prefix + "/topics/{tid}/messages", h_topic_messages)
+        app.router.add_post(prefix + "/topics", h_topic_create)
+        app.router.add_post(prefix + "/topics/{tid}/pin", h_topic_pin)
         app.router.add_get(prefix + "/health", h_health)
     runner = web.AppRunner(app)
     await runner.setup()
