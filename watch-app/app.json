@@ -5,8 +5,8 @@
     "appName": "Wrist Agent",
     "appType": "app",
     "version": {
-      "code": 4,
-      "name": "0.3.0"
+      "code": 5,
+      "name": "0.3.1"
     },
     "icon": "icon.png",
     "vender": "wrist-agent",
