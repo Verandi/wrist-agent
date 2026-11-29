@@ -26,6 +26,11 @@ AppSideService(
       if (req.method === "ASK") job = call("/ask", "POST", p);
       else if (req.method === "STATUS") job = call(`/result/${p.job}`);
       else if (req.method === "CANCEL") job = call(`/cancel/${p.job}`, "POST", {});
+      else if (req.method === "PRESS") job = call("/press", "POST", p);
+      else if (req.method === "TOPICS") job = call(`/topics?limit=${p.limit || 40}`);
+      else if (req.method === "HISTORY") job = call(`/topics/${p.topic}/messages?limit=${p.limit || 8}`);
+      else if (req.method === "PIN") job = call(`/topics/${p.topic}/pin`, "POST", { pinned: !!p.pinned });
+      else if (req.method === "NEW_TOPIC") job = call("/topics", "POST", { title: p.title });
       else return res(null, { status: "error", error: "internal" });
       job.then((r) => res(null, r)).catch(() => res(null, netErr()));
     },

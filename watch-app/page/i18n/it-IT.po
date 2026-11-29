@@ -117,3 +117,51 @@ msgstr "Stop"
 
 msgid "audioPlayError"
 msgstr "Audio non riproducibile"
+
+msgid "topics"
+msgstr "Topic"
+
+msgid "topic"
+msgstr "Topic"
+
+msgid "topicsHint"
+msgstr "Tocca per aprire · tieni premuto per fissare"
+
+msgid "activeChat"
+msgstr "chat attiva"
+
+msgid "newTopic"
+msgstr "Nuovo topic"
+
+msgid "watchTopic"
+msgstr "Orologio"
+
+msgid "creatingTopic"
+msgstr "Creo il topic…"
+
+msgid "pinning"
+msgstr "Lo fisso…"
+
+msgid "unpinning"
+msgstr "Lo tolgo dai fissati…"
+
+msgid "pinned"
+msgstr "Fissato"
+
+msgid "unpinned"
+msgstr "Non più fissato"
+
+msgid "imageMsg"
+msgstr "[immagine]"
+
+msgid "audioMsg"
+msgstr "[audio]"
+
+msgid "choose"
+msgstr "Scegli una risposta"
+
+msgid "chooseOrSpeak"
+msgstr "Scegli, oppure parla per rispondere"
+
+msgid "err_expired"
+msgstr "Questa domanda non è più aperta"

@@ -25,6 +25,11 @@ You speak into the watch. The audio is transcribed on your own server, sent to a
 - Chat history is kept on the watch (last 20 exchanges).
 - Markdown is stripped from replies so they read cleanly on a small screen.
 - Images and voice/audio replies from the bot are shown and playable on the watch (images resized and converted, audio as MP3).
+- **Telegram topics.** If the bot chat uses topics (threads), swipe left/right to move between them: the agent's active chat, your pinned topics, then the most recent ones. Each screen shows that topic's latest messages from Telegram, and what you say goes into that topic.
+- Full topic list on the watch: tap to open, long press to pin/unpin (pins sync with Telegram), or create a new topic.
+- **Questions from the agent.** Approval requests and multiple-choice questions sent with inline buttons appear as buttons on the watch; tapping one presses the Telegram button for you. When the question also accepts a free answer, just speak.
+- **Shortcut card** for the screen to the right of the watch face: one tap opens the app already listening.
+- Tool-progress notes from the agent (lines starting with emoji such as 🐍 💾 ⚙) are filtered out (`SKIP_PREFIXES`).
 - Optional emoji handling for watch fonts without emoji (`EMOJI_MODE`).
 - English and Italian UI, following the watch language.
 
@@ -136,7 +141,10 @@ Preview installs stay on the watch, and each QR code expires after 7 days.
 - If you say nothing for 8 s, recording stops without sending.
 - While waiting, the status shows *Transcribing… → Sent → Typing…*, and the big button becomes **Cancel**.
 - When the reply arrives the watch vibrates and scrolls to it. Scroll down to reach the button and the quick replies.
-- **New chat** clears the history stored on the watch. It doesn't touch Telegram.
+- **New chat** clears the history stored on the watch for the active chat. It doesn't touch Telegram.
+- **Topics:** swipe left for the next topic and right for the previous one (on the first screen, swiping right leaves the app as usual). The title shows the topic and its position, e.g. `< 2/8 >`. Tap the title, or the **Topics** button, for the full list. A recording that hasn't picked up your voice yet is cancelled when you swipe.
+- **Questions:** when the agent asks for approval or offers options, tap the answer. If there is also a free-answer option, speaking answers the question with your words.
+- **Shortcut card:** swipe right from the watch face, scroll to the bottom, tap the settings icon, then **+** and pick **Wrist Agent**.
 
 ## Configuration
 
@@ -156,6 +164,7 @@ Bridge (`bridge/secrets/bridge.env`):
 | `KEEP_RECORDINGS` | `0` | Keep converted audio in `bridge/recordings/` for debugging |
 | `EMOJI_MODE` | `keep` | `keep`, `text` (common emoji become `:)`, `<3`, `(+1)`…) or `strip` |
 | `IMAGE_MAX_W` / `IMAGE_MAX_H` | `360` / `420` | Max size of images sent to the watch |
+| `SKIP_PREFIXES` | `🐍 💾 ⚙ …` | Space-separated prefixes of tool-progress messages to ignore |
 | `AUDIO_MAX_S` | `120` | Audio replies are cut to this length |
 
 Watch app: `app-side/config.js` sets the URL, the token and the title. To change timings such as silence length or auto-start, edit the constants at the top of `watch-app/page/index.js` (`SILENCE_MS`, `NO_VOICE_MS`, `AUTO_START`, …).
@@ -172,10 +181,15 @@ Watch app: `app-side/config.js` sets the URL, the token and the title. To change
 
 | Method | Path | Body / response |
 | --- | --- | --- |
-| `POST` | `/ask` | `{"audio_b64": "...", "fmt": "opus"}` or `{"text": "..."}` → `{"job": "id"}` |
-| `GET` | `/result/{id}` | `{"status": "pending\|done\|error\|cancelled", "stage": "queued\|stt\|sent\|writing", "transcript", "reply", "media": [{"id", "kind": "image\|audio", "w", "h", "dur"}], "error"}` |
+| `POST` | `/ask` | `{"audio_b64": "...", "fmt": "opus"}` or `{"text": "..."}`, optional `"topic": id` → `{"job": "id"}` |
+| `GET` | `/result/{id}` | `{"status": "pending\|done\|error\|cancelled", "stage": "queued\|stt\|sent\|writing", "transcript", "reply", "media": [{"id", "kind": "image\|audio", "w", "h", "dur"}], "topic", "choices": {"msg", "buttons": [{"i", "label"}], "free"}, "error"}` |
 | `GET` | `/media/{id}` | The attachment (PNG or MP3), kept for 1 hour |
 | `POST` | `/cancel/{id}` | `{"ok": true}` |
+| `POST` | `/press` | `{"msg": id, "index": n, "topic": id}` taps button `n` of a bot message → `{"job": "id"}` |
+| `GET` | `/topics?limit=40` | `{"topics": [{"id", "title", "pinned", "last"}]}`, pinned first, then most recent |
+| `GET` | `/topics/{id}/messages?limit=12` | `{"messages": [{"id", "out", "text", "media", "date", "choices"?}]}` |
+| `POST` | `/topics` | `{"title": "..."}` → `{"ok": true, "id"}` |
+| `POST` | `/topics/{id}/pin` | `{"pinned": true\|false}` |
 | `GET` | `/health` | `{"ok": true, "telegram": true}` |
 
 Every route is also available under `/watch/…`, and all of them require the `X-Token` header. Error codes: `timeout`, `empty_reply`, `no_speech`, `bad_audio`, `internal`, `unauthorized`, `unknown_job`, `missing_input`.

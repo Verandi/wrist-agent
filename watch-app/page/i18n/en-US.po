@@ -117,3 +117,51 @@ msgstr "Stop"
 
 msgid "audioPlayError"
 msgstr "Can't play audio"
+
+msgid "topics"
+msgstr "Topics"
+
+msgid "topic"
+msgstr "Topic"
+
+msgid "topicsHint"
+msgstr "Tap to open · hold to pin"
+
+msgid "activeChat"
+msgstr "active chat"
+
+msgid "newTopic"
+msgstr "New topic"
+
+msgid "watchTopic"
+msgstr "Watch"
+
+msgid "creatingTopic"
+msgstr "Creating topic…"
+
+msgid "pinning"
+msgstr "Pinning…"
+
+msgid "unpinning"
+msgstr "Unpinning…"
+
+msgid "pinned"
+msgstr "Pinned"
+
+msgid "unpinned"
+msgstr "Unpinned"
+
+msgid "imageMsg"
+msgstr "[image]"
+
+msgid "audioMsg"
+msgstr "[audio]"
+
+msgid "choose"
+msgstr "Choose an answer"
+
+msgid "chooseOrSpeak"
+msgstr "Choose, or speak to answer"
+
+msgid "err_expired"
+msgstr "This question is no longer open"

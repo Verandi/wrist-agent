@@ -5,6 +5,8 @@ import { create, id, codec } from "@zos/media";
 import { openSync, readSync, closeSync, statSync, rmSync, O_RDONLY } from "@zos/fs";
 import { setPageBrightTime, pauseDropWristScreenOff } from "@zos/display";
 import { scrollTo } from "@zos/page";
+import { replace } from "@zos/router";
+import { onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT } from "@zos/interaction";
 import { setTimeout, clearTimeout } from "@zos/timer";
 import { LocalStorage } from "@zos/storage";
 import {
@@ -21,8 +23,14 @@ import { toBase64 } from "../utils/base64";
 
 const { width: W } = getDeviceInfo();
 const FILE = "hermes_rec.opus";
-const HISTORY_KEY = "chat_v1";
+const HISTORY_KEY = "chat_v1"; // the agent's active chat (no topic)
+const TOPIC_KEY = (id) => "chat_t_" + id; // local cache of a topic's chat
+const TOPICS_KEY = "topics_v1";
+const LAST_TOPIC_KEY = "topic_last";
 const HISTORY_MAX = 20;
+const TOPIC_CACHE_MAX = 10;
+const SWIPE_RECENT = 8; // swipe set = active chat + pinned topics + this many recent ones
+const OLD_TEXT_MAX = 400; // older messages loaded from Telegram are shortened to keep the page light
 const AUTO_START = true;
 
 // Silence detection: the recorder writes SILK-mode Opus; every 20 ms frame carries the encoder's VAD bit
@@ -40,6 +48,7 @@ const ACCENT_PRESS = 0x4b3bb0;
 const REC_RED = 0xe5484d;
 const DARK_BTN = 0x2a2a2a;
 const DARK_PRESS = 0x444444;
+const CHOICE_BG = 0x3a2f7a;
 const GREY = 0x9a9a9a;
 const MARGIN = px(48);
 const TEXT_W = W - 2 * MARGIN;
@@ -68,6 +77,7 @@ let vad = null;
 let reqSeq = 0;
 let player = null;
 let playingSlot = null;
+let launchParams = {};
 const AUDIO_BTN_W = px(220);
 const AUDIO_BTN_H = px(64);
 
@@ -85,12 +95,48 @@ function dataPath(p) {
 const errText = (e) => (e && e.message ? e.message : String(e));
 
 // Bridge errors are stable codes (see bridge/bridge.py); unknown ones are shown as-is.
-const ERR_CODES = ["timeout", "empty_reply", "no_speech", "bad_audio", "internal", "unauthorized", "unknown_job", "missing_input", "network"];
+const ERR_CODES = ["expired", "timeout", "empty_reply", "no_speech", "bad_audio", "internal", "unauthorized", "unknown_job", "missing_input", "network"];
 function errMsg(code, fallbackKey) {
   if (!code) return t(fallbackKey);
   if (ERR_CODES.indexOf(code) >= 0) return t("err_" + code);
   return String(code);
 }
+
+function parseParams(p) {
+  if (!p) return {};
+  if (typeof p === "object") return p;
+  try { return JSON.parse(p) || {}; } catch (e) { return {}; }
+}
+
+function clip(s, n) {
+  s = s || "";
+  return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
+}
+
+// Telegram topic messages -> exchanges {q, a}
+function toExchanges(msgs) {
+  const out = [];
+  let cur = null;
+  for (const m of msgs || []) {
+    const text = m.text || (m.media === "image" ? t("imageMsg") : m.media === "audio" ? t("audioMsg") : "");
+    if (!text) continue;
+    if (m.out) {
+      cur = { q: text, a: "" };
+      out.push(cur);
+    } else {
+      if (!cur) { cur = { q: "", a: "" }; out.push(cur); }
+      cur.a = cur.a ? cur.a + "\n\n" + text : text;
+      if (m.choices) cur.choices = m.choices;
+    }
+  }
+  const keep = out.slice(-TOPIC_CACHE_MAX);
+  keep.forEach((e, i) => {
+    if (i < keep.length - 2) { e.q = clip(e.q, OLD_TEXT_MAX); e.a = clip(e.a, OLD_TEXT_MAX); }
+  });
+  return keep;
+}
+
+const sameChat = (a, b) => JSON.stringify((a || []).map((e) => [e.q, e.a, !!e.choices])) === JSON.stringify((b || []).map((e) => [e.q, e.a, !!e.choices]));
 
 function vibrate(scene) {
   try {
@@ -101,21 +147,39 @@ function vibrate(scene) {
 
 Page(
   BasePage({
+    onInit(params) {
+      launchParams = parseParams(params);
+    },
+
     build() {
       setPageBrightTime({ brightTime: 300000 });
       pauseDropWristScreenOff({ duration: 300000 });
       try { storage = new LocalStorage(); } catch (e) { storage = null; }
 
-      hmUI.createWidget(hmUI.widget.TEXT, {
-        x: 0, y: px(24), w: W, h: px(44),
-        text: TITLE, text_size: px(34), color: 0xffffff,
+      this.titleW = hmUI.createWidget(hmUI.widget.TEXT, {
+        x: px(90), y: px(18), w: W - px(180), h: px(44),
+        text: TITLE, text_size: px(30), color: 0xffffff,
+        align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V, text_style: hmUI.text_style.ELLIPSIS,
+      });
+      this.posW = hmUI.createWidget(hmUI.widget.TEXT, {
+        x: px(140), y: px(60), w: W - px(280), h: px(28),
+        text: "", text_size: px(22), color: GREY,
         align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
       });
+      const openList = () => this.openTopics();
+      this.titleW.addEventListener(hmUI.event.CLICK_UP, openList);
+      this.posW.addEventListener(hmUI.event.CLICK_UP, openList);
 
-      this.top = px(84);
+      this.top = px(100);
       this.cursor = this.top;
       this.bubbles = [];
-      this.history = this.loadHistory();
+
+      // topics: the swipe set starts with the agent's active chat (topic null)
+      this.allTopics = this.loadJSON(TOPICS_KEY, []);
+      let start = launchParams.topic !== undefined ? launchParams.topic : this.loadJSON(LAST_TOPIC_KEY, null);
+      this.topic = start || null;
+      this.buildSwipeSet();
+      this.history = this.loadChat(this.topic);
 
       this.status = hmUI.createWidget(hmUI.widget.TEXT, {
         x: MARGIN, y: 0, w: TEXT_W, h: px(40),
@@ -142,39 +206,147 @@ Page(
         text: t("cancel"), text_size: px(26), color: 0xffffff,
         click_func: () => this.cancelRec(),
       });
+      this.topicsBtn = hmUI.createWidget(hmUI.widget.BUTTON, {
+        x: 0, y: 0, w: px(170), h: px(50), radius: px(25),
+        normal_color: DARK_BTN, press_color: DARK_PRESS,
+        text: t("topics"), text_size: px(24), color: 0xffffff,
+        click_func: () => this.openTopics(),
+      });
       this.newChat = hmUI.createWidget(hmUI.widget.BUTTON, {
-        x: 0, y: 0, w: px(200), h: px(50), radius: px(25),
+        x: 0, y: 0, w: px(170), h: px(50), radius: px(25),
         normal_color: 0x000000, press_color: DARK_BTN,
         text: t("newChat"), text_size: px(24), color: GREY,
         click_func: () => this.clearChat(),
       });
       this.spacer = hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: 1, h: 1, color: 0x000000 });
 
-      this.pendingMedia = {};
-      for (const h of this.history) this.renderExchange(h);
-      this.setMode("idle");
-      this.placeControls();
-      this.scrollToControls();
+      this.renderChat(this.history);
 
-      if (AUTO_START) {
+      this.updateTitle();
+      this.refreshChat(this.topic);
+      this.refreshTopics();
+
+      try {
+        onGesture({ callback: (ev) => this.onSwipe(ev) });
+      } catch (e) {}
+
+      // auto-listen on a fresh launch (or from the shortcut card), not when coming back from the topic list
+      const auto = launchParams.autostart !== undefined ? !!launchParams.autostart : launchParams.topic === undefined;
+      if (AUTO_START && auto) {
         setTimeout(() => { if (mode === "idle") this.safeStart(); }, 700);
       }
     },
 
-    // ---------- history ----------
-    loadHistory() {
+    // ---------- storage helpers ----------
+    loadJSON(key, def) {
       try {
-        const raw = storage && storage.getItem(HISTORY_KEY, "");
-        const arr = raw ? JSON.parse(raw) : [];
-        return Array.isArray(arr) ? arr.slice(-HISTORY_MAX) : [];
-      } catch (e) { return []; }
+        const raw = storage && storage.getItem(key, "");
+        return raw ? JSON.parse(raw) : def;
+      } catch (e) { return def; }
     },
+    saveJSON(key, val) {
+      try { storage && storage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    },
+
+    // ---------- topics ----------
+    buildSwipeSet() {
+      const all = this.allTopics || [];
+      const pinned = all.filter((x) => x.pinned);
+      const recent = all.filter((x) => !x.pinned).slice(0, SWIPE_RECENT);
+      const set = [{ id: null, title: TITLE }].concat(pinned, recent);
+      if (this.topic && !set.some((x) => x.id === this.topic)) {
+        const known = all.find((x) => x.id === this.topic) || { id: this.topic, title: t("topic") };
+        set.splice(1 + pinned.length, 0, known);
+      }
+      this.swipe = set;
+      this.idx = Math.max(0, set.findIndex((x) => x.id === this.topic));
+    },
+    updateTitle() {
+      const cur = this.swipe[this.idx] || { title: TITLE };
+      this.titleW.setProperty(hmUI.prop.MORE, { text: cur.title || TITLE });
+      const n = this.swipe.length;
+      const pos = n > 1 ? (this.idx > 0 ? "< " : "") + (this.idx + 1) + "/" + n + (this.idx < n - 1 ? " >" : "") : "";
+      this.posW.setProperty(hmUI.prop.MORE, { text: pos });
+    },
+    refreshTopics() {
+      this.request({ method: "TOPICS", params: { limit: 40 } }, { timeout: 30000 })
+        .then((r) => {
+          if (!r || !Array.isArray(r.topics)) return;
+          this.allTopics = r.topics.map((x) => ({ id: x.id, title: x.title, pinned: !!x.pinned }));
+          this.saveJSON(TOPICS_KEY, this.allTopics);
+          this.buildSwipeSet();
+          this.updateTitle();
+        })
+        .catch(() => {});
+    },
+    onSwipe(ev) {
+      if (ev !== GESTURE_LEFT && ev !== GESTURE_RIGHT) return false;
+      const dir = ev === GESTURE_LEFT ? 1 : -1;
+      const next = this.idx + dir;
+      if (next < 0) return false; // first screen: swipe right leaves the app as usual
+      if (next >= this.swipe.length) { vibrate(VIBRATOR_SCENE_SHORT_LIGHT); return true; }
+      if (mode === "recording" && vad && vad.voiced < MIN_VOICED_FRAMES) this.cancelRec();
+      if (mode !== "idle") { vibrate(VIBRATOR_SCENE_SHORT_LIGHT); return true; }
+      this.switchTopic(next);
+      return true;
+    },
+    switchTopic(i) {
+      this.stopAudio();
+      this.idx = i;
+      this.topic = this.swipe[i].id;
+      this.saveJSON(LAST_TOPIC_KEY, this.topic);
+      this.updateTitle();
+      this.renderChat(this.loadChat(this.topic));
+      this.setStatus(t("tapToSpeak"), GREY);
+      this.refreshChat(this.topic);
+      vibrate(VIBRATOR_SCENE_SHORT_LIGHT);
+    },
+    openTopics() {
+      if (mode !== "idle") return;
+      this.stopAudio();
+      replace({ url: "page/topics", params: JSON.stringify({ topic: this.topic }) });
+    },
+
+    // ---------- chat of the current topic ----------
+    loadChat(topic) {
+      const arr = this.loadJSON(topic ? TOPIC_KEY(topic) : HISTORY_KEY, []);
+      return Array.isArray(arr) ? arr.slice(-HISTORY_MAX) : [];
+    },
+    // pull the latest messages of the topic from Telegram (the active chat stays local)
+    refreshChat(topic) {
+      if (!topic) return;
+      this.request({ method: "HISTORY", params: { topic, limit: 12 } }, { timeout: 30000 })
+        .then((r) => {
+          if (!r || !Array.isArray(r.messages) || this.topic !== topic || mode === "waiting") return;
+          const ex = toExchanges(r.messages);
+          if (sameChat(ex, this.history)) return;
+          this.renderChat(ex);
+          this.saveHistory();
+        })
+        .catch(() => {});
+    },
+    renderChat(entries) {
+      this.pendingMedia = {};
+      for (const w of this.bubbles) { try { hmUI.deleteWidget(w); } catch (e) {} }
+      this.bubbles = [];
+      this.cursor = this.top;
+      this.history = entries;
+      for (const h of this.history) this.renderExchange(h);
+      const last = this.history[this.history.length - 1];
+      if (last && last.choices) this.addChoices(last);
+      this.setMode(mode);
+      this.placeControls();
+      this.scrollToControls();
+    },
+
+    // ---------- history ----------
     saveHistory() {
-      while (this.history.length > HISTORY_MAX) {
+      const max = this.topic ? TOPIC_CACHE_MAX : HISTORY_MAX;
+      while (this.history.length > max) {
         const old = this.history.shift();
         for (const m of old.media || []) { if (m.path) { try { rmSync({ path: m.path }); } catch (e) {} } }
       }
-      try { storage && storage.setItem(HISTORY_KEY, JSON.stringify(this.history.slice(-HISTORY_MAX))); } catch (e) {}
+      this.saveJSON(this.topic ? TOPIC_KEY(this.topic) : HISTORY_KEY, this.history);
     },
     clearChat() {
       if (mode !== "idle") return;
@@ -217,6 +389,50 @@ Page(
         if (m.path && !statSync({ path: m.path })) m.path = null; // file gone
         if (m.path) this.addMediaSlot(m);
       }
+    },
+
+    // ---------- questions from the agent: approvals and multiple choice ----------
+    addChoices(entry) {
+      const c = entry.choices;
+      if (!c || !c.buttons || !c.buttons.length) return;
+      this.choiceWidgets = [];
+      const h = px(60);
+      for (const b of c.buttons) {
+        const text = clip(b.label, 28);
+        const w = hmUI.createWidget(hmUI.widget.BUTTON, {
+          x: MARGIN, y: this.cursor, w: TEXT_W, h, radius: px(16),
+          normal_color: CHOICE_BG, press_color: ACCENT_PRESS,
+          text, text_size: px(24), color: 0xffffff,
+          click_func: () => this.pressChoice(entry, b),
+        });
+        this.bubbles.push(w);
+        this.choiceWidgets.push(w);
+        this.cursor += h + px(10);
+      }
+      this.cursor += px(12);
+      if (c.free) this.freeAnswer = true;
+    },
+    dropPendingChoices() {
+      const last = this.history[this.history.length - 1];
+      if (last && last.choices) { delete last.choices; this.saveHistory(); }
+      this.removeChoices();
+    },
+    removeChoices() {
+      for (const w of this.choiceWidgets || []) { try { w.setProperty(hmUI.prop.VISIBLE, false); } catch (e) {} }
+      this.choiceWidgets = [];
+      this.freeAnswer = false;
+    },
+    pressChoice(entry, b) {
+      if (mode === "recording") this.cancelRec();
+      if (mode !== "idle" || !entry.choices) return;
+      const msg = entry.choices.msg;
+      delete entry.choices;
+      this.saveHistory();
+      this.removeChoices();
+      vibrate(VIBRATOR_SCENE_SHORT_LIGHT);
+      this.setMode("waiting");
+      const params = { msg, index: b.i };
+      this.startJob(params, b.label, "PRESS");
     },
 
     // ---------- media (images and audio in replies) ----------
@@ -354,7 +570,11 @@ Page(
       });
       this.cancelBtn.setProperty(hmUI.prop.MORE, { x: (W - px(180)) / 2, y: rowY, w: px(180), h: QB_H });
       const ncY = rowY + QB_H + px(16);
-      this.newChat.setProperty(hmUI.prop.MORE, { x: (W - px(200)) / 2, y: ncY, w: px(200), h: px(50) });
+      const two = !this.topic; // "New chat" only clears the local active chat
+      const bw = px(170);
+      const bx = two ? (W - 2 * bw - gap) / 2 : (W - bw) / 2;
+      this.topicsBtn.setProperty(hmUI.prop.MORE, { x: bx, y: ncY, w: bw, h: px(50) });
+      this.newChat.setProperty(hmUI.prop.MORE, { x: bx + bw + gap, y: ncY, w: bw, h: px(50) });
       this.spacer.setProperty(hmUI.prop.MORE, { x: 0, y: ncY + px(50), w: 1, h: px(100) });
       this.controlsY = y;
     },
@@ -373,7 +593,8 @@ Page(
       mode = m;
       const idle = m === "idle";
       this.quick.forEach((b) => b.setProperty(hmUI.prop.VISIBLE, idle));
-      this.newChat.setProperty(hmUI.prop.VISIBLE, idle);
+      this.newChat.setProperty(hmUI.prop.VISIBLE, idle && !this.topic);
+      this.topicsBtn.setProperty(hmUI.prop.VISIBLE, idle);
       this.cancelBtn.setProperty(hmUI.prop.VISIBLE, m === "recording");
       if (m === "idle") this.btn.setProperty(hmUI.prop.MORE, { text: t("speak"), normal_color: ACCENT });
       if (m === "recording") this.btn.setProperty(hmUI.prop.MORE, { text: t("send"), normal_color: REC_RED });
@@ -503,6 +724,7 @@ Page(
     // ---------- send and wait ----------
     sendAudio() {
       if (mode !== "waiting") return;
+      this.dropPendingChoices();
       let audio;
       try {
         audio = toBase64(this.readAudio());
@@ -514,20 +736,22 @@ Page(
 
     sendText(t) {
       if (mode !== "idle") return;
+      this.dropPendingChoices();
       this.setMode("waiting");
       this.startJob({ text: t }, t);
     },
 
-    startJob(params, knownText) {
+    startJob(params, knownText, method = "ASK") {
       const seq = ++reqSeq;
-      this.current = { seq, job: null, shownYou: false, q: knownText || "", started: Date.now() };
+      this.current = { seq, job: null, shownYou: false, q: knownText || "", started: Date.now(), topic: this.topic };
+      if (this.topic) params.topic = this.topic;
       if (knownText) {
         this.current.yTop = this.addYou(knownText);
         this.current.shownYou = true;
         this.placeControls();
       }
       this.setStatus(knownText ? t("stageSent") : t("uploadingAudio"), ACCENT);
-      this.request({ method: "ASK", params }, { timeout: 90000 })
+      this.request({ method, params }, { timeout: 90000 })
         .then((r) => {
           if (seq !== reqSeq) return;
           if (!r || !r.job) return this.finish(errMsg(r && r.error, "bridgeUnavailable"), true);
@@ -562,12 +786,14 @@ Page(
               const slots = media.map((m) => this.addMediaSlot(m));
               this.placeControls();
               const entry = { q: cur.q, a: r.reply || "", media };
+              if (r.choices) entry.choices = r.choices;
               this.history.push(entry);
               this.saveHistory();
+              if (entry.choices) { this.addChoices(entry); this.placeControls(); }
               if (slots.length) this.requestMedia(entry, slots);
               this.scrollToY(cur.yTop != null ? cur.yTop : y);
               vibrate(VIBRATOR_SCENE_NOTIFICATION);
-              return this.finish(t("tapToSpeak"), false);
+              return this.finish(entry.choices ? t(entry.choices.free ? "chooseOrSpeak" : "choose") : t("tapToSpeak"), false);
             }
             if (r.status === "cancelled") return this.finish(t("cancelled"), false);
             return this.finish(errMsg(r.error, "error"), true);
@@ -600,6 +826,7 @@ Page(
     },
 
     onDestroy() {
+      try { offGesture(); } catch (e) {}
       this.cleanupRec();
       if (statusTimer) clearTimeout(statusTimer);
       if (mode === "recording") { try { recorder.stop(); } catch (e) {} }

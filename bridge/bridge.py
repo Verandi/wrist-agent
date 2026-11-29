@@ -9,6 +9,8 @@ The watch app (via the Zepp phone app's side service) calls this HTTP API:
   POST /topics                  {"title": "..."} create a topic
   POST /topics/{id}/pin         {"pinned": true|false} pin or unpin a topic
   POST /ask also accepts "topic": id to write inside that topic
+  POST /press        {"msg": id, "index": n, "topic": id}  tap button n of a bot message (approvals, choices) -> {"job": id}
+  A reply that asks something with inline buttons comes back with "choices": {"msg", "buttons", "free"}.
   GET  /media/{file}  images (PNG, resized for the watch) and audio (MP3) attached to replies
   GET  /health
 Every route is also served under /watch (handy behind a path-based reverse proxy).
@@ -176,7 +178,35 @@ def topic_of(m) -> int | None:
     return r.reply_to_top_id or None
 
 
-async def ask_bot(text: str, job: dict, topic: int | None = None) -> str:
+_SYMBOLS = re.compile("[\u2190-\u21ff\u2300-\u27bf\u2b00-\u2bff\ufe0f\u200d\U0001f000-\U0001ffff]")
+FREE_ANSWER = re.compile(r"other|type|altro|scrivi", re.I)
+
+
+def buttons_of(m) -> list[str]:
+    """Labels of the inline (callback) buttons of a bot message, flattened row by row."""
+    rows = getattr(getattr(m, "reply_markup", None), "rows", None) or []
+    out = []
+    for r in rows:
+        for b in r.buttons:
+            out.append(_SYMBOLS.sub("", getattr(b, "text", "") or "").strip())
+    return out
+
+
+def choices_of(m) -> dict | None:
+    """Buttons the watch can show: free-text buttons ("Other (type answer)") become "free": the user just speaks."""
+    labels = buttons_of(m)
+    if not labels:
+        return None
+    # numbered buttons ("1", "2"...) get the matching "1. ..." line of the question as label
+    options = dict(re.findall(r"(?m)^\s*(\d+)[.)]\s+(.+?)\s*$", clean_markdown(m.message or "")))
+    btns = [{"i": i, "label": f"{l}. {options[l]}" if l in options else l} for i, l in enumerate(labels) if l and not FREE_ANSWER.search(l)]
+    free = any(FREE_ANSWER.search(l) for l in labels)
+    if not btns:
+        return None
+    return {"msg": m.id, "buttons": btns, "free": free}
+
+
+async def ask_bot(text: str, job: dict, topic: int | None = None, press: tuple[int, int] | None = None) -> str:
     bot = await client.get_input_entity(BOT)
     bot_id = await client.get_peer_id(bot)
     msgs: dict[int, object] = {}
@@ -212,9 +242,20 @@ async def ask_bot(text: str, job: dict, topic: int | None = None) -> str:
     for h in handlers:
         client.add_event_handler(*h)
     try:
-        sent = await client.send_message(bot, text, reply_to=topic) if topic else await client.send_message(bot, text)
-        state["sent_id"] = sent.id
-        job["topic"] = topic or topic_of(sent)
+        if press:
+            target = await client.get_messages(bot, ids=press[0])
+            if not target or not target.reply_markup:
+                raise BridgeError("expired")
+            state["sent_id"] = target.id
+            job["topic"] = topic or topic_of(target)
+            try:
+                await target.click(press[1])
+            except Exception as e:  # the bot may answer the callback late; the follow-up messages still arrive
+                log.info("button click: %s", e.__class__.__name__)
+        else:
+            sent = await client.send_message(bot, text, reply_to=topic) if topic else await client.send_message(bot, text)
+            state["sent_id"] = sent.id
+            job["topic"] = topic or topic_of(sent)
         start = last = time.monotonic()
         while True:
             await asyncio.sleep(0.5)
@@ -227,12 +268,21 @@ async def ask_bot(text: str, job: dict, topic: int | None = None) -> str:
                 break
             if msgs and now - last > IDLE_S:
                 break
+            # the agent is waiting for an answer (approval or multiple choice): stop waiting right away
+            if msgs and now - last > 1.5 and any(choices_of(m) for m in msgs.values()):
+                break
     finally:
         for h in handlers:
             client.remove_event_handler(*h)
     if not msgs:
         raise BridgeError("timeout")
     ordered = [m for _, m in sorted(msgs.items())]
+    asking = [m for m in ordered if choices_of(m)]
+    if asking:
+        q = asking[-1]
+        job["choices"] = choices_of(q)
+        job["media"] = []
+        return convert_emoji(clean_markdown(q.message or ""))
     media = []
     for m in ordered:
         try:
@@ -323,7 +373,14 @@ async def run_job(jid: str, payload: dict):
             if job.get("cancel"):
                 raise asyncio.CancelledError()
             text = (payload.get("text") or "").strip()
-            if not text:
+            press = payload.get("press")
+            if press:
+                job["stage"] = "sent"
+                topic = payload.get("topic")
+                job["reply"] = await ask_bot("", job, int(topic) if topic else None,
+                                             press=(int(press["msg"]), int(press["index"])))
+                job["status"] = "done"
+            elif not text:
                 job["stage"] = "stt"
                 raw = base64.b64decode(payload["audio_b64"])
                 try:
@@ -336,15 +393,16 @@ async def run_job(jid: str, payload: dict):
                 files.append(f)
                 log.info("job %s: %d bytes of audio", jid, len(raw))
                 text = await asyncio.to_thread(transcribe, f)
-            job["transcript"] = text
-            if not text:
-                raise BridgeError("no_speech")
-            if job.get("cancel"):
-                raise asyncio.CancelledError()
-            job["stage"] = "sent"
-            topic = payload.get("topic")
-            job["reply"] = await ask_bot(text, job, int(topic) if topic else None)
-            job["status"] = "done"
+            if not press:
+                job["transcript"] = text
+                if not text:
+                    raise BridgeError("no_speech")
+                if job.get("cancel"):
+                    raise asyncio.CancelledError()
+                job["stage"] = "sent"
+                topic = payload.get("topic")
+                job["reply"] = await ask_bot(text, job, int(topic) if topic else None)
+                job["status"] = "done"
     except asyncio.CancelledError:
         job.update(status="cancelled")
     except BridgeError as e:
@@ -381,6 +439,20 @@ async def h_ask(req):
     jid = uuid.uuid4().hex[:12]
     jobs[jid] = {"status": "pending", "stage": "queued", "t": time.time()}
     asyncio.create_task(run_job(jid, payload))
+    return web.json_response({"job": jid})
+
+
+async def h_press(req):
+    if not authorized(req):
+        return deny()
+    p = await req.json()
+    try:
+        press = {"msg": int(p["msg"]), "index": int(p["index"])}
+    except (KeyError, TypeError, ValueError):
+        return web.json_response({"status": "error", "error": "missing_input"}, status=400)
+    jid = uuid.uuid4().hex[:12]
+    jobs[jid] = {"status": "pending", "stage": "queued", "t": time.time()}
+    asyncio.create_task(run_job(jid, {"press": press, "topic": p.get("topic")}))
     return web.json_response({"job": jid})
 
 
@@ -440,16 +512,25 @@ async def h_topic_messages(req):
         return deny()
     try:
         tid = int(req.match_info["tid"])
-        limit = max(1, min(30, int(req.query.get("limit", "8"))))
+        limit = max(1, min(40, int(req.query.get("limit", "12"))))
+        fetch = min(100, limit * 3)  # status notes are dropped below
         bot = await client.get_input_entity(BOT)
         items = []
-        async for m in client.iter_messages(bot, limit=limit, reply_to=tid):
+        async for m in client.iter_messages(bot, limit=fetch, reply_to=tid):
+            if len(items) >= limit:
+                break
             text = convert_emoji(clean_markdown(m.message or ""))
             kind = "image" if m.photo else ("audio" if (m.voice or m.audio) else None)
             if not text and not kind:
                 continue
-            items.append({"id": m.id, "out": bool(m.out), "text": text, "media": kind,
-                          "date": int(m.date.timestamp())})
+            if not m.out and not kind and text.lstrip().startswith(SKIP_PREFIXES):
+                continue  # Hermes tool-progress notes
+            item = {"id": m.id, "out": bool(m.out), "text": text, "media": kind, "date": int(m.date.timestamp())}
+            if not items and not m.out:
+                c = choices_of(m)  # newest message still waiting for a tap
+                if c:
+                    item["choices"] = c
+            items.append(item)
         items.reverse()
         return web.json_response({"messages": items})
     except Exception:
@@ -527,6 +608,7 @@ async def main():
     app = web.Application(client_max_size=8 * 1024 * 1024)
     for prefix in ("", "/watch"):
         app.router.add_post(prefix + "/ask", h_ask)
+        app.router.add_post(prefix + "/press", h_press)
         app.router.add_get(prefix + "/result/{jid}", h_result)
         app.router.add_post(prefix + "/cancel/{jid}", h_cancel)
         app.router.add_get(prefix + "/media/{name}", h_media)

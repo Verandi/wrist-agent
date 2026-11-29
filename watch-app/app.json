@@ -5,8 +5,8 @@
     "appName": "Wrist Agent",
     "appType": "app",
     "version": {
-      "code": 6,
-      "name": "0.4.0"
+      "code": 7,
+      "name": "0.5.0"
     },
     "icon": "icon.png",
     "vender": "wrist-agent",
@@ -30,11 +30,24 @@
       "module": {
         "page": {
           "pages": [
-            "page/index"
+            "page/index",
+            "page/topics"
           ]
         },
         "app-side": {
           "path": "app-side/index"
+        },
+        "app-widget": {
+          "widgets": [
+            {
+              "path": "app-widget/index",
+              "icon": "icon.png",
+              "name": "Wrist Agent",
+              "runtime": {
+                "type": "js"
+              }
+            }
+          ]
         }
       },
       "platforms": [
