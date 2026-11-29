@@ -4,6 +4,10 @@ Talk to your AI agent on Telegram from a Zepp OS smartwatch.
 
 You speak into the watch. The audio is transcribed on your own server, sent to a Telegram bot **from your own Telegram account**, and the bot's text reply is shown on the watch. It works with any Telegram bot. It was built for [Hermes Agent](https://github.com/NousResearch/hermes-agent), which is used as the example below.
 
+![Wrist Agent on an Amazfit Active 2: chat in a topic, an approval request, the topic list, listening](docs/screenshots.png)
+
+<sub>Screens recreated from the app layout with example content.</sub>
+
 ```
  Watch (Zepp OS app)        Phone (Zepp app)          Your server                       Telegram
  ┌────────────────┐  BLE   ┌───────────────┐  HTTPS  ┌──────────────────────────┐       ┌──────────┐
