@@ -1,0 +1,36 @@
+<resources>
+    <string name="me">Io</string>
+    <string name="url_label">URL del ponte</string>
+    <string name="url_hint">https://tuo-host/watch</string>
+    <string name="token_label">Token (WATCH_TOKEN)</string>
+    <string name="agent_label">Nome dell\'agente</string>
+    <string name="car_only">Avvisa solo quando è collegato ad Android Auto</string>
+    <string name="save_start">Salva e avvia</string>
+    <string name="stop">Ferma</string>
+    <string name="test">Prova la connessione</string>
+    <string name="test_notification">Invia una notifica di prova</string>
+    <string name="status_running">In funzione.</string>
+    <string name="status_stopped">Fermo.</string>
+    <string name="status_ok">Ponte raggiungibile.</string>
+    <string name="status_fail">Ponte non raggiungibile: %1$s</string>
+    <string name="status_auth">Token sbagliato.</string>
+    <string name="setup_imported">Impostazioni importate dal link di configurazione.</string>
+    <string name="missing_settings">Inserisci prima l\'URL del ponte e il token.</string>
+    <string name="help">Le risposte di Hermes arrivano come messaggi in Android Auto, una conversazione per ogni topic di Telegram. Rispondi a voce. Per autorizzazioni e scelte di\' il numero (\"uno\", \"due\") o l\'opzione (\"una volta\", \"sempre\", \"nega\").\n\nPer vedere l\'app in Android Auto: apri le impostazioni di Android Auto, tocca 10 volte la versione per attivare la modalità sviluppatore, poi dal menu ⋮ → Impostazioni sviluppatore attiva \"Origini sconosciute\".</string>
+    <string name="channel_messages">Messaggi dell\'agente</string>
+    <string name="channel_service">Connessione</string>
+    <string name="service_text">In ascolto dei messaggi dell\'agente</string>
+    <string name="service_waiting_car">In attesa di Android Auto</string>
+    <string name="reply">Rispondi</string>
+    <string name="mark_read">Segna come letto</string>
+    <string name="general">Generale</string>
+    <string name="image">[immagine]</string>
+    <string name="audio">[messaggio vocale]</string>
+    <string name="answer_with">Rispondi con: %1$s</string>
+    <string name="answer_or_speak">Puoi anche dire una risposta tua.</string>
+    <string name="option">%1$d, %2$s</string>
+    <string name="not_understood">Non ho capito quale opzione. Rispondi con: %1$s</string>
+    <string name="pressed">Inviato: %1$s</string>
+    <string name="send_failed">Non sono riuscito a inviare il messaggio.</string>
+    <string name="test_message">Questo è un messaggio di prova di Wrist Agent Auto.</string>
+</resources>

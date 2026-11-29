@@ -190,9 +190,32 @@ Watch app: `app-side/config.js` sets the URL, the token and the title. To change
 | `GET` | `/topics/{id}/messages?limit=12` | `{"messages": [{"id", "out", "text", "media", "date", "choices"?}]}` |
 | `POST` | `/topics` | `{"title": "..."}` → `{"ok": true, "id"}` |
 | `POST` | `/topics/{id}/pin` | `{"pinned": true\|false}` |
+| `GET` | `/events?boot=&after=&wait=25` | Long poll. Without `boot` it returns `{"boot", "seq", "events": []}` right away; with it, waits up to `wait` s for bot messages after `seq`: `{"events": [{"seq", "id", "topic", "title", "text", "media", "choices", "edit", "date"}]}` |
+| `POST` | `/send` | `{"text": "...", "topic": id}` writes into a topic. If the topic has an open question with buttons, a spoken answer ("one", "uno", "deny", "approva") taps the matching button → `{"ok": true, "pressed": "label"}`; no match → `{"ok": false, "error": "no_match", "choices"}` |
+| `GET` | `/download/{file}.apk` | Public, no token: files placed in `bridge/downloads/` (the Android Auto app) |
 | `GET` | `/health` | `{"ok": true, "telegram": true}` |
 
-Every route is also available under `/watch/…`, and all of them require the `X-Token` header. Error codes: `timeout`, `empty_reply`, `no_speech`, `bad_audio`, `internal`, `unauthorized`, `unknown_job`, `missing_input`.
+Every route is also available under `/watch/…`, and all of them except `/health` and `/download` require the `X-Token` header. Error codes: `timeout`, `empty_reply`, `no_speech`, `bad_audio`, `internal`, `unauthorized`, `unknown_job`, `missing_input`.
+
+## Android Auto (experimental)
+
+`android-auto/` is a small Android app that brings the same agent to the car. It does not record audio itself: Android Auto reads the agent's messages aloud and dictates your replies.
+
+- Every Telegram topic becomes its own conversation in Android Auto ("Hermes · Topic").
+- Replies are written into that topic. Approvals and multiple-choice questions are read out with numbered options; answer with the number ("one", "uno") or the option ("once", "always", "deny", "una volta", "sempre", "nega") and the bridge taps the matching button.
+- By default it only notifies while the phone is connected to Android Auto, so you do not get every message twice on the phone.
+
+Build it on any Linux box with JDK 21 and the Android command-line tools (no Android Studio needed):
+
+```sh
+cd android-auto
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+```
+
+To install it, copy the APK to `bridge/downloads/` and open `https://<host>/watch/download/<file>.apk` on the phone, or use `adb install`. In the app, enter the bridge URL and token, or open a `wristagent://setup?url=<url-encoded bridge URL>&token=<token>&agent=Hermes` link (for example from a QR code). Then enable Android Auto's developer mode (tap the version in its settings 10 times) and turn on **Developer settings → Unknown sources**, otherwise Android Auto ignores sideloaded apps.
+
+Updates must be signed with the same key: keep `~/.android/debug.keystore`, or set up `android-auto/keystore.properties` for release builds.
 
 ## Other watches
 

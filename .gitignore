@@ -2,6 +2,7 @@
 bridge/secrets/
 bridge/recordings/
 bridge/media/
+bridge/downloads/
 bridge/.venv/
 __pycache__/
 *.session
