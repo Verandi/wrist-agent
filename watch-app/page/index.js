@@ -4,7 +4,6 @@ import { px } from "@zos/utils";
 import { create, id, codec } from "@zos/media";
 import { openSync, readSync, closeSync, statSync, rmSync, O_RDONLY } from "@zos/fs";
 import { setPageBrightTime, pauseDropWristScreenOff } from "@zos/display";
-import { scrollTo } from "@zos/page";
 import { replace } from "@zos/router";
 import { onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT } from "@zos/interaction";
 import { setTimeout, clearTimeout } from "@zos/timer";
@@ -21,7 +20,8 @@ import { BasePage } from "@zeppos/zml/base-page";
 import { TITLE } from "../app-side/config";
 import { toBase64 } from "../utils/base64";
 
-const { width: W } = getDeviceInfo();
+const { width: W, height: H } = getDeviceInfo();
+const HEADER_H = px(92); // fixed header with the topic name; the chat scrolls below it
 const FILE = "hermes_rec.opus";
 const HISTORY_KEY = "chat_v1"; // the agent's active chat (no topic)
 const TOPIC_KEY = (id) => "chat_t_" + id; // local cache of a topic's chat
@@ -156,8 +156,9 @@ Page(
       pauseDropWristScreenOff({ duration: 300000 });
       try { storage = new LocalStorage(); } catch (e) { storage = null; }
 
+      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: W, h: HEADER_H, color: 0x000000 });
       this.titleW = hmUI.createWidget(hmUI.widget.TEXT, {
-        x: px(90), y: px(18), w: W - px(180), h: px(44),
+        x: px(80), y: px(18), w: W - px(160), h: px(42),
         text: TITLE, text_size: px(30), color: 0xffffff,
         align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V, text_style: hmUI.text_style.ELLIPSIS,
       });
@@ -170,7 +171,12 @@ Page(
       this.titleW.addEventListener(hmUI.event.CLICK_UP, openList);
       this.posW.addEventListener(hmUI.event.CLICK_UP, openList);
 
-      this.top = px(100);
+      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: px(120), y: HEADER_H - px(2), w: W - px(240), h: px(2), color: 0x222222 });
+      this.chatVC = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
+        x: 0, y: HEADER_H, w: W, h: H - HEADER_H, scroll_enable: 1,
+      });
+
+      this.top = px(12);
       this.cursor = this.top;
       this.bubbles = [];
 
@@ -181,44 +187,44 @@ Page(
       this.buildSwipeSet();
       this.history = this.loadChat(this.topic);
 
-      this.status = hmUI.createWidget(hmUI.widget.TEXT, {
+      this.status = this.ui(hmUI.widget.TEXT, {
         x: MARGIN, y: 0, w: TEXT_W, h: px(40),
         text: t("tapToSpeak"), text_size: px(26), color: GREY,
         align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
       });
-      this.btn = hmUI.createWidget(hmUI.widget.BUTTON, {
+      this.btn = this.ui(hmUI.widget.BUTTON, {
         x: 0, y: 0, w: BTN, h: BTN, radius: BTN / 2,
         normal_color: ACCENT, press_color: ACCENT_PRESS,
         text: t("speak"), text_size: px(34), color: 0xffffff,
         click_func: () => this.onMain(),
       });
       this.quick = QUICK_KEYS.map((k) =>
-        hmUI.createWidget(hmUI.widget.BUTTON, {
+        this.ui(hmUI.widget.BUTTON, {
           x: 0, y: 0, w: QB_W, h: QB_H, radius: QB_H / 2,
           normal_color: DARK_BTN, press_color: DARK_PRESS,
           text: t(k), text_size: px(24), color: 0xffffff,
           click_func: () => this.sendText(t(k)),
         })
       );
-      this.cancelBtn = hmUI.createWidget(hmUI.widget.BUTTON, {
+      this.cancelBtn = this.ui(hmUI.widget.BUTTON, {
         x: 0, y: 0, w: px(180), h: QB_H, radius: QB_H / 2,
         normal_color: DARK_BTN, press_color: DARK_PRESS,
         text: t("cancel"), text_size: px(26), color: 0xffffff,
         click_func: () => this.cancelRec(),
       });
-      this.topicsBtn = hmUI.createWidget(hmUI.widget.BUTTON, {
+      this.topicsBtn = this.ui(hmUI.widget.BUTTON, {
         x: 0, y: 0, w: px(170), h: px(50), radius: px(25),
         normal_color: DARK_BTN, press_color: DARK_PRESS,
         text: t("topics"), text_size: px(24), color: 0xffffff,
         click_func: () => this.openTopics(),
       });
-      this.newChat = hmUI.createWidget(hmUI.widget.BUTTON, {
+      this.newChat = this.ui(hmUI.widget.BUTTON, {
         x: 0, y: 0, w: px(170), h: px(50), radius: px(25),
         normal_color: 0x000000, press_color: DARK_BTN,
         text: t("newChat"), text_size: px(24), color: GREY,
         click_func: () => this.clearChat(),
       });
-      this.spacer = hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: 1, h: 1, color: 0x000000 });
+      this.spacer = this.ui(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: 1, h: 1, color: 0x000000 });
 
       this.renderChat(this.history);
 
@@ -235,6 +241,17 @@ Page(
       if (AUTO_START && auto) {
         setTimeout(() => { if (mode === "idle") this.safeStart(); }, 700);
       }
+    },
+
+    // ---------- chat container ----------
+    ui(type, opts) {
+      return this.chatVC.createWidget(type, opts);
+    },
+    del(w) {
+      try { this.chatVC.deleteWidget(w); } catch (e) { try { hmUI.deleteWidget(w); } catch (e2) {} }
+    },
+    scrollChat(y) {
+      try { this.chatVC.setProperty(hmUI.prop.MORE, { pos_y: -Math.max(0, y) }); } catch (e) {}
     },
 
     // ---------- storage helpers ----------
@@ -327,7 +344,7 @@ Page(
     },
     renderChat(entries) {
       this.pendingMedia = {};
-      for (const w of this.bubbles) { try { hmUI.deleteWidget(w); } catch (e) {} }
+      for (const w of this.bubbles) { try { this.del(w); } catch (e) {} }
       this.bubbles = [];
       this.cursor = this.top;
       this.history = entries;
@@ -353,13 +370,13 @@ Page(
       this.stopAudio();
       for (const h of this.history) for (const m of h.media || []) { if (m.path) { try { rmSync({ path: m.path }); } catch (e) {} } }
       this.pendingMedia = {};
-      for (const w of this.bubbles) { try { hmUI.deleteWidget(w); } catch (e) {} }
+      for (const w of this.bubbles) { try { this.del(w); } catch (e) {} }
       this.bubbles = [];
       this.history = [];
       this.saveHistory();
       this.cursor = this.top;
       this.placeControls();
-      try { scrollTo({ y: 0 }); } catch (e) {}
+      this.scrollChat(0);
       this.setStatus(t("chatCleared"), GREY);
     },
 
@@ -368,7 +385,7 @@ Page(
       if (!text) return null;
       const { height } = hmUI.getTextLayout(text, { text_size: size, text_width: TEXT_W, wrapped: 1 });
       const y = this.cursor;
-      const w = hmUI.createWidget(hmUI.widget.TEXT, {
+      const w = this.ui(hmUI.widget.TEXT, {
         x: MARGIN, y, w: TEXT_W, h: height + px(8),
         text, text_size: size, color, align_h: align, text_style: hmUI.text_style.WRAP,
       });
@@ -399,7 +416,7 @@ Page(
       const h = px(60);
       for (const b of c.buttons) {
         const text = clip(b.label, 28);
-        const w = hmUI.createWidget(hmUI.widget.BUTTON, {
+        const w = this.ui(hmUI.widget.BUTTON, {
           x: MARGIN, y: this.cursor, w: TEXT_W, h, radius: px(16),
           normal_color: CHOICE_BG, press_color: ACCENT_PRESS,
           text, text_size: px(24), color: 0xffffff,
@@ -444,7 +461,7 @@ Page(
         const h = Math.round((item.h || w) * (w / (item.w || w)));
         slot.w = w;
         slot.h = h;
-        slot.ph = hmUI.createWidget(hmUI.widget.TEXT, {
+        slot.ph = this.ui(hmUI.widget.TEXT, {
           x: MARGIN, y, w: TEXT_W, h,
           text: item.path ? "" : t("imageLoading"), text_size: px(24), color: GREY,
           align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
@@ -453,7 +470,7 @@ Page(
         if (item.path) this.showImage(slot);
         this.cursor = y + h + px(22);
       } else {
-        slot.btn = hmUI.createWidget(hmUI.widget.BUTTON, {
+        slot.btn = this.ui(hmUI.widget.BUTTON, {
           x: MARGIN, y, w: AUDIO_BTN_W, h: AUDIO_BTN_H, radius: AUDIO_BTN_H / 2,
           normal_color: DARK_BTN, press_color: DARK_PRESS,
           text: item.path ? this.audioLabel(item) : t("audioLoading"), text_size: px(26), color: 0xffffff,
@@ -466,7 +483,7 @@ Page(
     },
 
     showImage(slot) {
-      const img = hmUI.createWidget(hmUI.widget.IMG, {
+      const img = this.ui(hmUI.widget.IMG, {
         x: MARGIN + Math.floor((TEXT_W - slot.w) / 2), y: slot.y, w: slot.w, h: slot.h,
         src: slot.item.path,
       });
@@ -579,10 +596,10 @@ Page(
       this.controlsY = y;
     },
     scrollToControls() {
-      try { scrollTo({ y: -Math.max(0, this.controlsY - px(70)) }); } catch (e) {}
+      this.scrollChat(this.controlsY - px(40));
     },
     scrollToY(y) {
-      try { scrollTo({ y: -Math.max(0, y - px(70)) }); } catch (e) {}
+      this.scrollChat(y - px(10));
     },
 
     setStatus(t, color = GREY) {
