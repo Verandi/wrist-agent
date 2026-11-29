@@ -4,6 +4,7 @@ import { px } from "@zos/utils";
 import { create, id, codec } from "@zos/media";
 import { openSync, readSync, closeSync, statSync, rmSync, O_RDONLY } from "@zos/fs";
 import { setPageBrightTime, pauseDropWristScreenOff } from "@zos/display";
+import { scrollTo, getScrollTop } from "@zos/page";
 import { replace } from "@zos/router";
 import { onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT } from "@zos/interaction";
 import { setTimeout, clearTimeout } from "@zos/timer";
@@ -21,7 +22,8 @@ import { TITLE } from "../app-side/config";
 import { toBase64 } from "../utils/base64";
 
 const { width: W, height: H } = getDeviceInfo();
-const HEADER_H = px(92); // fixed header with the topic name; the chat scrolls below it
+const HEADER_H = px(92); // header with the topic name, kept at the top while the page scrolls
+const HEADER_POLL_MS = 80;
 const FILE = "hermes_rec.opus";
 const HISTORY_KEY = "chat_v1"; // the agent's active chat (no topic)
 const TOPIC_KEY = (id) => "chat_t_" + id; // local cache of a topic's chat
@@ -78,6 +80,7 @@ let reqSeq = 0;
 let player = null;
 let playingSlot = null;
 let launchParams = {};
+let headerTimer = null;
 const AUDIO_BTN_W = px(220);
 const AUDIO_BTN_H = px(64);
 
@@ -156,27 +159,9 @@ Page(
       pauseDropWristScreenOff({ duration: 300000 });
       try { storage = new LocalStorage(); } catch (e) { storage = null; }
 
-      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: W, h: HEADER_H, color: 0x000000 });
-      this.titleW = hmUI.createWidget(hmUI.widget.TEXT, {
-        x: px(80), y: px(18), w: W - px(160), h: px(42),
-        text: TITLE, text_size: px(30), color: 0xffffff,
-        align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V, text_style: hmUI.text_style.ELLIPSIS,
-      });
-      this.posW = hmUI.createWidget(hmUI.widget.TEXT, {
-        x: px(140), y: px(60), w: W - px(280), h: px(28),
-        text: "", text_size: px(22), color: GREY,
-        align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
-      });
-      const openList = () => this.openTopics();
-      this.titleW.addEventListener(hmUI.event.CLICK_UP, openList);
-      this.posW.addEventListener(hmUI.event.CLICK_UP, openList);
-
-      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: px(120), y: HEADER_H - px(2), w: W - px(240), h: px(2), color: 0x222222 });
-      this.chatVC = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
-        x: 0, y: HEADER_H, w: W, h: H - HEADER_H, scroll_enable: 1,
-      });
-
-      this.top = px(12);
+      this.headerW = [];
+      this.headerY = 0;
+      this.top = HEADER_H + px(8);
       this.cursor = this.top;
       this.bubbles = [];
 
@@ -229,6 +214,7 @@ Page(
       this.renderChat(this.history);
 
       this.updateTitle();
+      this.headerLoop();
       this.refreshChat(this.topic);
       this.refreshTopics();
 
@@ -245,13 +231,54 @@ Page(
 
     // ---------- chat container ----------
     ui(type, opts) {
-      return this.chatVC.createWidget(type, opts);
+      return hmUI.createWidget(type, opts);
     },
     del(w) {
-      try { this.chatVC.deleteWidget(w); } catch (e) { try { hmUI.deleteWidget(w); } catch (e2) {} }
+      try { hmUI.deleteWidget(w); } catch (e) {}
     },
+    // y = content coordinate that should appear just below the header
     scrollChat(y) {
-      try { this.chatVC.setProperty(hmUI.prop.MORE, { pos_y: -Math.max(0, y) }); } catch (e) {}
+      try { scrollTo({ y: -Math.max(0, y - HEADER_H) }); } catch (e) {}
+      this.syncHeader();
+    },
+
+    // ---------- header (topic name), redrawn on top of the chat and moved with the scroll ----------
+    drawHeader() {
+      for (const w of this.headerW) { try { hmUI.deleteWidget(w); } catch (e) {} }
+      const y = this.headerY;
+      const bg = hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y, w: W, h: HEADER_H, color: 0x000000 });
+      const line = hmUI.createWidget(hmUI.widget.FILL_RECT, { x: px(120), y: y + HEADER_H - px(2), w: W - px(240), h: px(2), color: 0x222222 });
+      this.titleW = hmUI.createWidget(hmUI.widget.TEXT, {
+        x: px(80), y: y + px(18), w: W - px(160), h: px(42),
+        text: this.titleText || TITLE, text_size: px(30), color: 0xffffff,
+        align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V, text_style: hmUI.text_style.ELLIPSIS,
+      });
+      this.posW = hmUI.createWidget(hmUI.widget.TEXT, {
+        x: px(140), y: y + px(60), w: W - px(280), h: px(28),
+        text: this.posText || "", text_size: px(22), color: GREY,
+        align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
+      });
+      const openList = () => this.openTopics();
+      this.titleW.addEventListener(hmUI.event.CLICK_UP, openList);
+      this.posW.addEventListener(hmUI.event.CLICK_UP, openList);
+      this.headerW = [bg, line, this.titleW, this.posW];
+    },
+    syncHeader() {
+      let top = 0;
+      try { top = Math.abs(getScrollTop() || 0); } catch (e) { return; }
+      if (top === this.headerY || !this.headerW.length) return;
+      this.headerY = top;
+      const [bg, line, title, pos] = this.headerW;
+      try {
+        bg.setProperty(hmUI.prop.MORE, { x: 0, y: top, w: W, h: HEADER_H });
+        line.setProperty(hmUI.prop.MORE, { x: px(120), y: top + HEADER_H - px(2), w: W - px(240), h: px(2) });
+        title.setProperty(hmUI.prop.MORE, { x: px(80), y: top + px(18), w: W - px(160), h: px(42) });
+        pos.setProperty(hmUI.prop.MORE, { x: px(140), y: top + px(60), w: W - px(280), h: px(28) });
+      } catch (e) {}
+    },
+    headerLoop() {
+      this.syncHeader();
+      headerTimer = setTimeout(() => this.headerLoop(), HEADER_POLL_MS);
     },
 
     // ---------- storage helpers ----------
@@ -280,10 +307,12 @@ Page(
     },
     updateTitle() {
       const cur = this.swipe[this.idx] || { title: TITLE };
-      this.titleW.setProperty(hmUI.prop.MORE, { text: cur.title || TITLE });
+      this.titleText = cur.title || TITLE;
+      this.titleW && this.titleW.setProperty(hmUI.prop.MORE, { text: this.titleText });
       const n = this.swipe.length;
       const pos = n > 1 ? (this.idx > 0 ? "< " : "") + (this.idx + 1) + "/" + n + (this.idx < n - 1 ? " >" : "") : "";
-      this.posW.setProperty(hmUI.prop.MORE, { text: pos });
+      this.posText = pos;
+      this.posW && this.posW.setProperty(hmUI.prop.MORE, { text: pos });
     },
     refreshTopics() {
       this.request({ method: "TOPICS", params: { limit: 40 } }, { timeout: 30000 })
@@ -594,9 +623,10 @@ Page(
       this.newChat.setProperty(hmUI.prop.MORE, { x: bx + bw + gap, y: ncY, w: bw, h: px(50) });
       this.spacer.setProperty(hmUI.prop.MORE, { x: 0, y: ncY + px(50), w: 1, h: px(100) });
       this.controlsY = y;
+      this.drawHeader(); // widgets created later are drawn on top, so the header is recreated last
     },
     scrollToControls() {
-      this.scrollChat(this.controlsY - px(40));
+      this.scrollChat(this.controlsY - px(10));
     },
     scrollToY(y) {
       this.scrollChat(y - px(10));
@@ -844,6 +874,7 @@ Page(
 
     onDestroy() {
       try { offGesture(); } catch (e) {}
+      if (headerTimer) { clearTimeout(headerTimer); headerTimer = null; }
       this.cleanupRec();
       if (statusTimer) clearTimeout(statusTimer);
       if (mode === "recording") { try { recorder.stop(); } catch (e) {} }
