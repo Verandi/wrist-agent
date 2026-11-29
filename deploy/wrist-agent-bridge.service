@@ -1,0 +1,15 @@
+[Unit]
+Description=Wrist Agent bridge (Zepp OS watch <-> Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/path/to/wrist-agent/bridge
+ExecStart=/path/to/wrist-agent/bridge/.venv/bin/python bridge.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

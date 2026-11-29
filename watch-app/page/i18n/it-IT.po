@@ -1,0 +1,101 @@
+msgid "tapToSpeak"
+msgstr "Tocca e parla"
+
+msgid "speak"
+msgstr "Parla"
+
+msgid "send"
+msgstr "Invia"
+
+msgid "cancel"
+msgstr "Annulla"
+
+msgid "cancelled"
+msgstr "Annullato"
+
+msgid "newChat"
+msgstr "Nuova chat"
+
+msgid "chatCleared"
+msgstr "Chat svuotata"
+
+msgid "quickYes"
+msgstr "Sì"
+
+msgid "quickNo"
+msgstr "No"
+
+msgid "quickContinue"
+msgstr "Continua"
+
+msgid "micStarting"
+msgstr "Avvio microfono…"
+
+msgid "listening"
+msgstr "Ti ascolto…"
+
+msgid "noVoice"
+msgstr "Non ho sentito nulla"
+
+msgid "preparingAudio"
+msgstr "Preparo l'audio…"
+
+msgid "uploadingAudio"
+msgstr "Invio audio…"
+
+msgid "stageTranscribing"
+msgstr "Trascrivo…"
+
+msgid "stageSent"
+msgstr "Inviato, attendo…"
+
+msgid "stageWriting"
+msgstr "Sta scrivendo…"
+
+msgid "stageWaiting"
+msgstr "Attendo…"
+
+msgid "error"
+msgstr "Errore"
+
+msgid "audioError"
+msgstr "Audio"
+
+msgid "emptyRecording"
+msgstr "registrazione vuota"
+
+msgid "recorderUnavailable"
+msgstr "registratore non disponibile"
+
+msgid "phoneUnreachable"
+msgstr "Telefono non raggiungibile"
+
+msgid "bridgeUnavailable"
+msgstr "Ponte non disponibile"
+
+msgid "err_timeout"
+msgstr "Nessuna risposta in tempo"
+
+msgid "err_empty_reply"
+msgstr "Risposta vuota"
+
+msgid "err_no_speech"
+msgstr "Non ho capito"
+
+msgid "err_bad_audio"
+msgstr "Audio illeggibile"
+
+msgid "err_internal"
+msgstr "Errore del ponte"
+
+msgid "err_unauthorized"
+msgstr "Token errato"
+
+msgid "err_unknown_job"
+msgstr "Richiesta scaduta"
+
+msgid "err_missing_input"
+msgstr "Niente da inviare"
+
+msgid "err_network"
+msgstr "Errore di rete"

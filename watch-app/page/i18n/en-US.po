@@ -1,0 +1,101 @@
+msgid "tapToSpeak"
+msgstr "Tap and speak"
+
+msgid "speak"
+msgstr "Speak"
+
+msgid "send"
+msgstr "Send"
+
+msgid "cancel"
+msgstr "Cancel"
+
+msgid "cancelled"
+msgstr "Cancelled"
+
+msgid "newChat"
+msgstr "New chat"
+
+msgid "chatCleared"
+msgstr "Chat cleared"
+
+msgid "quickYes"
+msgstr "Yes"
+
+msgid "quickNo"
+msgstr "No"
+
+msgid "quickContinue"
+msgstr "Go on"
+
+msgid "micStarting"
+msgstr "Starting mic…"
+
+msgid "listening"
+msgstr "Listening…"
+
+msgid "noVoice"
+msgstr "I didn't hear anything"
+
+msgid "preparingAudio"
+msgstr "Preparing audio…"
+
+msgid "uploadingAudio"
+msgstr "Sending audio…"
+
+msgid "stageTranscribing"
+msgstr "Transcribing…"
+
+msgid "stageSent"
+msgstr "Sent, waiting…"
+
+msgid "stageWriting"
+msgstr "Typing…"
+
+msgid "stageWaiting"
+msgstr "Waiting…"
+
+msgid "error"
+msgstr "Error"
+
+msgid "audioError"
+msgstr "Audio"
+
+msgid "emptyRecording"
+msgstr "empty recording"
+
+msgid "recorderUnavailable"
+msgstr "recorder unavailable"
+
+msgid "phoneUnreachable"
+msgstr "Phone unreachable"
+
+msgid "bridgeUnavailable"
+msgstr "Bridge unavailable"
+
+msgid "err_timeout"
+msgstr "No reply in time"
+
+msgid "err_empty_reply"
+msgstr "Empty reply"
+
+msgid "err_no_speech"
+msgstr "Couldn't understand"
+
+msgid "err_bad_audio"
+msgstr "Unreadable audio"
+
+msgid "err_internal"
+msgstr "Bridge error"
+
+msgid "err_unauthorized"
+msgstr "Wrong token"
+
+msgid "err_unknown_job"
+msgstr "Request expired"
+
+msgid "err_missing_input"
+msgstr "Nothing to send"
+
+msgid "err_network"
+msgstr "Network error"

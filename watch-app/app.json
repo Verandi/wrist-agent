@@ -1,0 +1,61 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1093417,
+    "appName": "Wrist Agent",
+    "appType": "app",
+    "version": {
+      "code": 4,
+      "name": "0.3.0"
+    },
+    "icon": "icon.png",
+    "vender": "wrist-agent",
+    "description": "Talk to your Telegram AI agent from your wrist"
+  },
+  "permissions": [
+    "data:os.device.info",
+    "device:os.local_storage",
+    "data:os.mic.record",
+    "device:os.mic"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0",
+      "target": "3.0",
+      "minVersion": "3.0"
+    }
+  },
+  "targets": {
+    "common": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        }
+      },
+      "platforms": [
+        {
+          "st": "r",
+          "dw": 480
+        },
+        {
+          "st": "s",
+          "dw": 390
+        }
+      ]
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "Wrist Agent"
+    },
+    "it-IT": {
+      "appName": "Wrist Agent"
+    }
+  },
+  "defaultLanguage": "en-US"
+}

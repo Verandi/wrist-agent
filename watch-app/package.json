@@ -1,0 +1,17 @@
+{
+  "name": "wrist-agent-watch",
+  "version": "1.0.0",
+  "description": "Zepp OS watch app for Wrist Agent",
+  "scripts": {
+    "build": "zeus build",
+    "preview": "zeus preview"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@zeppos/device-types": "^4.0.0",
+    "@zeppos/zml": "^0.0.43"
+  },
+  "private": true
+}

@@ -1,0 +1,11 @@
+# secrets and local data
+bridge/secrets/
+bridge/recordings/
+bridge/.venv/
+__pycache__/
+*.session
+*.session-journal
+# watch app
+watch-app/node_modules/
+watch-app/dist/
+watch-app/app-side/config.js
