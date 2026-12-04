@@ -12,6 +12,10 @@ The watch app (via the Zepp phone app's side service) calls this HTTP API:
   POST /press        {"msg": id, "index": n, "topic": id}  tap button n of a bot message (approvals, choices) -> {"job": id}
   A reply that asks something with inline buttons comes back with "choices": {"msg", "buttons", "free"}.
   GET  /media/{file}  images (PNG, resized for the watch) and audio (MP3) attached to replies
+  GET  /events?boot=&after=&wait=  long poll: every bot message once final (used by the Android Auto app)
+  POST /send         {"text": "...", "topic": id}  write into a topic; a spoken answer to a pending
+                     question with buttons ("one", "uno", "deny", "approva") taps the matching button
+  GET  /download/{file}.apk  public, no token: files in bridge/downloads/ (the Android Auto app)
   GET  /health
 Every route is also served under /watch (handy behind a path-based reverse proxy).
 Authentication: header X-Token must equal WATCH_TOKEN.
@@ -578,6 +582,207 @@ async def h_topic_create(req):
         return web.json_response({"status": "error", "error": "internal"}, status=500)
 
 
+# ---------------------------------------------------------------- live feed (Android Auto app)
+# Every bot message, once it stops changing, becomes an event that GET /events hands out (long poll).
+# POST /send writes into a topic; if the topic has a pending question with buttons, a spoken answer
+# ("one", "uno", "deny", "approva"...) taps the matching button instead.
+FEED_QUIET_S = float(os.environ.get("FEED_QUIET_S", "5"))  # a message is final after this much silence
+FEED_MAX = 300
+BOOT = uuid.uuid4().hex[:8]
+feed: list[dict] = []
+feed_state = {"seq": 0}
+feed_cond = asyncio.Condition()
+_feed_pending: dict[int, asyncio.Task] = {}
+_feed_emitted: dict[int, str] = {}
+_open_choices: dict[int, dict] = {}  # topic id (0 = no topic) -> choices of the question waiting for an answer
+
+
+async def topic_title(tid: int) -> str:
+    if not tid:
+        return ""
+    for refresh in (False, True):
+        if refresh:
+            _topics_cache["t"] = 0.0
+        try:
+            for t in await list_topics(100):
+                if t["id"] == tid:
+                    return t["title"]
+        except Exception:
+            log.exception("topic title lookup failed")
+            return ""
+    return ""
+
+
+async def feed_on_message(ev):
+    m = ev.message
+    tid = topic_of(m) or 0
+    if m.out:  # the user wrote (watch, car or Telegram): any open question in that topic is answered
+        _open_choices.pop(tid, None)
+        return
+    old = _feed_pending.pop(m.id, None)
+    if old:
+        old.cancel()
+    _feed_pending[m.id] = asyncio.create_task(_feed_later(m))
+
+
+async def _feed_later(m):
+    try:
+        await asyncio.sleep(1.5 if choices_of(m) else FEED_QUIET_S)
+    except asyncio.CancelledError:
+        return
+    _feed_pending.pop(m.id, None)
+    try:
+        await feed_publish(m)
+    except Exception:
+        log.exception("feed publish failed")
+
+
+async def feed_publish(m):
+    tid = topic_of(m) or 0
+    c = choices_of(m)
+    oc = _open_choices.get(tid)
+    if c:
+        _open_choices[tid] = c
+    elif oc and m.id >= oc["msg"]:
+        _open_choices.pop(tid, None)  # buttons removed or a newer message: the question is over
+    raw = m.message or ""
+    kind = "image" if m.photo else ("audio" if (m.voice or m.audio) else None)
+    if not c and not kind and raw.lstrip().startswith(SKIP_PREFIXES):
+        return  # tool-progress notes
+    text = convert_emoji(clean_markdown(raw))
+    if not text and not kind:
+        return
+    key = text + "|" + repr(c)
+    if _feed_emitted.get(m.id) == key:
+        return
+    edit = m.id in _feed_emitted
+    _feed_emitted[m.id] = key
+    if len(_feed_emitted) > 2000:
+        for k in sorted(_feed_emitted)[:1000]:
+            _feed_emitted.pop(k, None)
+    item = {"id": m.id, "topic": tid or None, "title": await topic_title(tid), "text": text, "media": kind,
+            "choices": c, "edit": edit, "date": int(m.date.timestamp())}
+    async with feed_cond:
+        feed_state["seq"] += 1
+        item["seq"] = feed_state["seq"]
+        feed.append(item)
+        del feed[:-FEED_MAX]
+        feed_cond.notify_all()
+
+
+async def h_events(req):
+    """GET /events?boot=&after=&wait= -> {"boot", "seq", "events": [...]}. No boot = start now, no backlog."""
+    if not authorized(req):
+        return deny()
+    boot = req.query.get("boot", "")
+    try:
+        after = int(req.query.get("after", "0"))
+        wait = max(0.0, min(55.0, float(req.query.get("wait", "25"))))
+    except ValueError:
+        return web.json_response({"status": "error", "error": "missing_input"}, status=400)
+    if not boot:
+        return web.json_response({"boot": BOOT, "seq": feed_state["seq"], "events": []})
+    if boot != BOOT:
+        after = 0  # the bridge restarted: everything it has is new to the client
+    async with feed_cond:
+        if feed_state["seq"] <= after and wait:
+            try:
+                await asyncio.wait_for(feed_cond.wait_for(lambda: feed_state["seq"] > after), wait)
+            except asyncio.TimeoutError:
+                pass
+        evs = [e for e in feed if e["seq"] > after]
+    return web.json_response({"boot": BOOT, "seq": feed_state["seq"], "events": evs})
+
+
+_NUMBERS = {
+    1: "1 uno una primo prima one first", 2: "2 due secondo seconda two second", 3: "3 tre terzo terza three third",
+    4: "4 quattro quarto quarta four fourth", 5: "5 cinque quinto quinta five fifth", 6: "6 sei sesto sesta six sixth",
+}
+# spoken intent -> words that may appear in the button label (Hermes approval buttons and common variants)
+_INTENTS = [
+    ("solo questa volta una volta approva approvo consenti autorizza autorizzo procedi vai si ok va bene once yes allow approve",
+     "once una volta"),
+    ("sessione per la sessione session", "session sessione"),
+    ("sempre always", "always sempre"),
+    ("nega rifiuta no non annulla blocca stop deny reject cancel", "deny nega rifiuta"),
+]
+
+
+def _norm(s: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s.lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", s)).strip()
+
+
+def match_choice(text: str, c: dict) -> int | None:
+    """Index (for /press) of the button a spoken answer refers to, or None."""
+    t = _norm(text)
+    if not t:
+        return None
+    btns = c["buttons"]
+    words = t.split()
+    w = words[-1] if len(words) == 2 and words[0] in ("opzione", "numero", "option", "number") else t
+    for n, names in _NUMBERS.items():
+        if w in names.split() and n <= len(btns):
+            return btns[n - 1]["i"]
+    labels = [(b["i"], _norm(b["label"])) for b in btns]
+    for i, l in labels:
+        if t == l or (len(t) > 3 and t in l):
+            return i
+    scored = [(len(set(words) & set(spoken.split())), -k, label_words) for k, (spoken, label_words) in enumerate(_INTENTS)]
+    hits, _, label_words = max(scored)
+    if hits:
+        for i, l in labels:
+            if any(x in l for x in label_words.split()):
+                return i
+    import difflib
+    best = max(labels, key=lambda x: difflib.SequenceMatcher(None, t, x[1]).ratio(), default=None)
+    if best and difflib.SequenceMatcher(None, t, best[1]).ratio() > 0.75:
+        return best[0]
+    return None
+
+
+async def h_send(req):
+    """POST /send {"text", "topic"} -> {"ok": true, "pressed"?: label} or {"ok": false, "error": "no_match", "choices"}."""
+    if not authorized(req):
+        return deny()
+    try:
+        body = await req.json()
+        text = (body.get("text") or "").strip()
+        tid = int(body.get("topic") or 0)
+    except (ValueError, TypeError):
+        return web.json_response({"status": "error", "error": "missing_input"}, status=400)
+    if not text:
+        return web.json_response({"status": "error", "error": "missing_input"}, status=400)
+    try:
+        bot = await client.get_input_entity(BOT)
+        c = _open_choices.get(tid)
+        if c:
+            idx = match_choice(text, c)
+            if idx is not None:
+                target = await client.get_messages(bot, ids=c["msg"])
+                if target and target.reply_markup:
+                    _open_choices.pop(tid, None)
+                    try:
+                        await asyncio.wait_for(target.click(idx), 10)
+                    except Exception as e:  # the bot may answer the callback late
+                        log.info("button click: %s", e.__class__.__name__)
+                    label = next((b["label"] for b in c["buttons"] if b["i"] == idx), "")
+                    return web.json_response({"ok": True, "pressed": label})
+                _open_choices.pop(tid, None)
+            elif not c.get("free"):
+                return web.json_response({"ok": False, "error": "no_match", "choices": c})
+        if tid:
+            await client.send_message(bot, text, reply_to=tid)
+        else:
+            await client.send_message(bot, text)
+        return web.json_response({"ok": True})
+    except Exception:
+        log.exception("send failed")
+        return web.json_response({"status": "error", "error": "internal"}, status=500)
+
+
 async def h_media(req):
     if not authorized(req):
         return deny()
@@ -588,6 +793,19 @@ async def h_media(req):
     if not f.exists():
         return web.json_response({"error": "not_found"}, status=404)
     return web.FileResponse(f)
+
+
+DOWNLOADS = Path(os.environ.get("BRIDGE_DOWNLOADS_DIR", BASE / "downloads"))
+
+
+async def h_download(req):
+    """Public (no token): app packages to install on the phone, e.g. the Android Auto APK."""
+    name = req.match_info["name"]
+    f = DOWNLOADS / name
+    if not re.fullmatch(r"[\w.-]+\.apk", name) or not f.is_file():
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.FileResponse(f, headers={"Content-Type": "application/vnd.android.package-archive",
+                                        "Content-Disposition": f'attachment; filename="{name}"'})
 
 
 async def h_health(req):
@@ -603,6 +821,9 @@ async def main():
         raise SystemExit("Telegram session not authorized: run login.py first")
     me = await client.get_me()
     log.info("Telegram connected as user id %s", me.id)
+    bot_id = await client.get_peer_id(await client.get_input_entity(BOT))
+    client.add_event_handler(feed_on_message, events.NewMessage(chats=bot_id))
+    client.add_event_handler(feed_on_message, events.MessageEdited(chats=bot_id))
     await asyncio.to_thread(whisper)
     log.info("Whisper model '%s' loaded", WHISPER_MODEL)
     app = web.Application(client_max_size=8 * 1024 * 1024)
@@ -617,6 +838,9 @@ async def main():
         app.router.add_post(prefix + "/topics", h_topic_create)
         app.router.add_post(prefix + "/topics/{tid}/pin", h_topic_pin)
         app.router.add_get(prefix + "/health", h_health)
+        app.router.add_get(prefix + "/events", h_events)
+        app.router.add_post(prefix + "/send", h_send)
+        app.router.add_get(prefix + "/download/{name}", h_download)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
